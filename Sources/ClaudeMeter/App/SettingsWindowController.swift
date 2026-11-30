@@ -12,7 +12,7 @@ final class SettingsWindowController: NSObject {
     private let apiSpend: ApiSpendStore
     private let monitor: SessionMonitor
     private let chatGPT: ChatGPTAuthModel
-    private var window: NSWindow?
+    private var window: SettingsWindow?
     private var hosting: NSHostingController<SettingsView>?
     private var presenceWatch: AnyCancellable?
 
@@ -54,14 +54,16 @@ final class SettingsWindowController: NSObject {
             // frame changes when the text size setting changes but the window keeps
             // its old frame, clipping the larger content in a non-resizable window.
             hosting.sizingOptions = [.preferredContentSize]
-            let window = NSWindow(contentViewController: hosting)
+            let window = SettingsWindow(contentViewController: hosting)
             window.title = "ClaudeMeter Settings"
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.center()
             self.window = window
         }
-        window?.makeKeyAndOrderFront(nil)
+        guard let window else { return }
+        if !window.isVisible { window.resetInteraction() }
+        window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 }
