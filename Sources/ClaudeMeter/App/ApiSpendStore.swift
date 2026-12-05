@@ -35,6 +35,9 @@ final class ApiSpendStore: ObservableObject {
 
     private let client: CostClient
     private let keys: AdminKeyStore
+    /// The dropdown's figures for the current reading and month; not `@Published` — it is
+    /// derived on demand and must not trigger a re-render of its own.
+    private var cachedSummary: ApiSpendSummary?
     private var timer: Timer?
     /// The time-format setting, stamped into the widget's copy of the data.
     var clockStyleProvider: (() -> ClockStyle)?
@@ -45,6 +48,16 @@ final class ApiSpendStore: ObservableObject {
         hasKey = keys.hasKey
         snapshot = Self.readCache()
         lastUpdated = snapshot?.fetchedAt
+    }
+
+    /// Month to date, last month and top models for `snapshot`, recomputed only when the
+    /// reading or the UTC month changes — the dropdown asks once a second.
+    func summary(now: Date) -> ApiSpendSummary? {
+        guard let snapshot else { return nil }
+        if let cachedSummary, cachedSummary.isCurrent(for: snapshot, now: now) { return cachedSummary }
+        let summary = ApiSpendSummary(snapshot: snapshot, now: now)
+        cachedSummary = summary
+        return summary
     }
 
     /// Re-read after Settings saves or clears the key.

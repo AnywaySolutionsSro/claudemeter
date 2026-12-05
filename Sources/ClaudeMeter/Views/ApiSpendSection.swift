@@ -19,8 +19,8 @@ struct ApiSpendSection: View {
                 Divider()
                 header
 
-                if let snapshot = store.snapshot {
-                    figures(snapshot)
+                if let snapshot = store.snapshot, let summary = store.summary(now: now) {
+                    figures(snapshot, summary)
                 } else if store.isLoading {
                     Text("Loading…").font(scale.font(11)).foregroundStyle(.secondary)
                 }
@@ -48,16 +48,16 @@ struct ApiSpendSection: View {
     private var isStale: Bool { store.snapshot?.isStale(now: now) ?? false }
 
     @ViewBuilder
-    private func figures(_ snapshot: ApiSpendSnapshot) -> some View {
+    private func figures(_ snapshot: ApiSpendSnapshot, _ summary: ApiSpendSummary) -> some View {
         if let day = snapshot.latestDay {
             // Labelled from the bucket's own date: off a stale cache the newest completed
             // day can be far older than yesterday, and saying "Yesterday" would name the
             // wrong day as fact.
             row(Formatting.utcDayLabel(day.start, now: now), Formatting.usd(day.amountUSD))
         }
-        row("Month to date", Formatting.usd(snapshot.monthToDateUSD(now: now)))
-        row("Last month", Formatting.usd(snapshot.previousMonthUSD(now: now)))
-        ForEach(Array(snapshot.byModel(now: now).prefix(3)), id: \.model) { entry in
+        row("Month to date", Formatting.usd(summary.monthToDateUSD))
+        row("Last month", Formatting.usd(summary.previousMonthUSD))
+        ForEach(summary.topModels, id: \.model) { entry in
             row(Formatting.shortModel(entry.model), Formatting.usd(entry.amountUSD), indented: true)
         }
         if let note = store.statusNote {
