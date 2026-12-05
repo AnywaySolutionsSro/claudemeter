@@ -9,9 +9,11 @@ enum UsageHistory {
 
     static func load() -> [UsageSample] { file.load() }
 
-    /// Append a sample, trim to the cap, persist, and return the new history.
-    static func append(_ sample: UsageSample, to existing: [UsageSample]) -> [UsageSample] {
-        let all = CodexHistory.appending([sample], to: existing)
+    /// Record a reading under `SampleHistory`'s rule (an unchanged figure at most every
+    /// 5 min), persisting only when it was recorded; returns the new history.
+    static func record(_ sample: UsageSample, to existing: [UsageSample]) -> [UsageSample] {
+        let all = SampleHistory.recording(sample, to: existing)
+        guard all.last != existing.last else { return existing }
         HistoryWriter.save(all, to: file)
         return all
     }
@@ -31,7 +33,7 @@ enum CodexUsageHistory {
     /// Append the samples `CodexHistory` chose, persisting only when there are any.
     static func append(_ samples: [UsageSample], to existing: [UsageSample]) -> [UsageSample] {
         guard !samples.isEmpty else { return existing }
-        let all = CodexHistory.appending(samples, to: existing)
+        let all = SampleHistory.appending(samples, to: existing)
         HistoryWriter.save(all, to: file)
         return all
     }

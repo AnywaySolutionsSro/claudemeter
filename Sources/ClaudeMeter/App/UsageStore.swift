@@ -141,7 +141,7 @@ final class UsageStore: ObservableObject {
         consecutiveAuthFailures = 0
 
         if let sample = fresh.sample(at: now) {
-            history = UsageHistory.append(sample, to: history)
+            history = UsageHistory.record(sample, to: history)
         }
         recompute(now: now)
         detectExtraUsage(current: fresh)
