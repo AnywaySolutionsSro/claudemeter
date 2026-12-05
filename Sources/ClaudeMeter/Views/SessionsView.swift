@@ -1,4 +1,5 @@
 import ClaudeMeterCore
+import Combine
 import SwiftUI
 
 /// The Live Sessions window content: a header summarising running count and total
@@ -23,23 +24,6 @@ struct SessionsView: View {
     /// Sessions to display, optionally filtered to currently-running ones.
     private var visibleSessions: [SessionUsage] {
         activeOnly ? monitor.sessions.filter { $0.running == .running } : monitor.sessions
-    }
-
-    /// One libproc walk per running session per scan — never per row per tick. The
-    /// 1 s ticker re-renders the list; recomputing this inside each row multiplied
-    /// the syscalls by the number of rows every second.
-    private func terminalKinds(indexes: [AgentTool: SessionProcessIndex]) -> [String: TerminalKind] {
-        let detector = TerminalDetector()
-        var map: [String: TerminalKind] = [:]
-        for session in monitor.sessions where session.running == .running {
-            guard let index = indexes[session.effectiveTool] else { continue }
-            map[session.id] = index.terminalKind(
-                forCwd: session.projectPath, detector: detector,
-                paths: { LibprocProcessProbe.executablePathForPID($0) },
-                parents: { LibprocProcessProbe.parentPIDForPID($0) },
-            )
-        }
-        return map
     }
 
     /// Why a session can't be armed (nil = armable). Matches the scanner's
@@ -118,12 +102,14 @@ struct SessionsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            // Each session matches only its own tool's processes.
+            // Each session matches only its own tool's processes. Terminal kinds come
+            // from the scan (one libproc walk per running session per scan, off the
+            // main actor) — never recomputed on the 1 s ticker's re-render.
             let indexes: [AgentTool: SessionProcessIndex] = [
                 .claude: SessionProcessIndex(processes: monitor.latestProcesses),
                 .codex: SessionProcessIndex(processes: monitor.latestCodexProcesses),
             ]
-            let kinds = terminalKinds(indexes: indexes)
+            let kinds = monitor.terminalKinds
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(visibleSessions) { session in

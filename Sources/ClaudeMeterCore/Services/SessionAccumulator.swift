@@ -96,38 +96,52 @@ public struct SessionAccumulator: Equatable, Sendable {
     /// subagents are routinely cheaper models whose newer records must not
     /// relabel the session. The subagent's model is only a fallback.
     public func merged(with other: SessionAccumulator) -> SessionAccumulator {
+        merged(with: [other])
+    }
+
+    /// `self` merged with every one of `others` in a single pass — the same result
+    /// as merging them one by one (the merge is associative), but the id table is
+    /// built once instead of copied per merge, which made a session with many
+    /// subagents quadratic. Earlier entries win the cwd and the model, as above.
+    public func merged(with others: [SessionAccumulator]) -> SessionAccumulator {
+        guard !others.isEmpty else { return self }
         var result = self
-        result.tokens = tokens + other.tokens
-        result.models = models.union(other.models)
-        result.messageCount = messageCount + other.messageCount
-        result.firstTimestamp = [firstTimestamp, other.firstTimestamp].compactMap(\.self).min()
-        result.lastTimestamp = [lastTimestamp, other.lastTimestamp].compactMap(\.self).max()
-        result.lastCwd = lastCwd ?? other.lastCwd
-        result.lastCwdStamp = lastCwd != nil ? lastCwdStamp : other.lastCwdStamp
+        for other in others {
+            result.absorb(other)
+        }
+        return result
+    }
+
+    private mutating func absorb(_ other: SessionAccumulator) {
+        models.formUnion(other.models)
+        firstTimestamp = [firstTimestamp, other.firstTimestamp].compactMap(\.self).min()
+        lastTimestamp = [lastTimestamp, other.lastTimestamp].compactMap(\.self).max()
+        if lastCwd == nil {
+            lastCwd = other.lastCwd
+            lastCwdStamp = other.lastCwdStamp
+        }
         // An id folded on both sides was counted twice: keep the field-wise larger
         // reading and take the rest back out.
-        var seen = seenMessageIDs
         var duplicated = TokenBreakdown.zero
         var duplicateCount = 0
+        seenMessageIDs.reserveCapacity(seenMessageIDs.count + other.seenMessageIDs.count)
         for (id, reading) in other.seenMessageIDs {
-            if let mine = seen[id] {
+            if let mine = seenMessageIDs[id] {
                 let best = TokenBreakdown.max(mine, reading)
                 duplicated += mine + reading - best
                 duplicateCount += 1
-                seen[id] = best
+                seenMessageIDs[id] = best
             } else {
-                seen[id] = reading
+                seenMessageIDs[id] = reading
             }
         }
-        result.seenMessageIDs = seen
-        result.tokens = tokens + other.tokens - duplicated
-        result.messageCount = messageCount + other.messageCount - duplicateCount
-        result.burnEvents = burnEvents + other.burnEvents
+        tokens = tokens + other.tokens - duplicated
+        messageCount = messageCount + other.messageCount - duplicateCount
+        burnEvents += other.burnEvents
         if lastModel == nil {
-            result.lastModel = other.lastModel
-            result.lastModelStamp = other.lastModelStamp
+            lastModel = other.lastModel
+            lastModelStamp = other.lastModelStamp
         }
-        return result
     }
 
     /// Snapshot the folded state as a `SessionUsage`, or nil if nothing folded.

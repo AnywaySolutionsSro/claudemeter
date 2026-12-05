@@ -27,10 +27,12 @@ struct CodexTranscriptLine: Equatable {
 /// format is undocumented and changes between Codex releases.
 enum CodexTranscriptParser {
     static func parse(_ line: String) -> CodexTranscriptLine? {
-        guard !line.isEmpty,
-              let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)),
-              let entry = object as? [String: Any]
-        else { return nil }
+        parse(Data(line.utf8))
+    }
+
+    /// A line's bytes straight from the file buffer: no `String` round trip.
+    static func parse(_ line: Data) -> CodexTranscriptLine? {
+        guard !line.isEmpty, let entry = JSONLine.object(line) else { return nil }
         let timestamp = (entry["timestamp"] as? String).flatMap(ISODate.parse)
         let payload = entry["payload"] as? [String: Any] ?? [:]
         return CodexTranscriptLine(

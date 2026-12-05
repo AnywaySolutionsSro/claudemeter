@@ -34,7 +34,6 @@ struct SessionScannerTests {
         var linesByID: [String: [String]]
         /// Transcripts whose reads fail this scan (EMFILE, a rename race, …).
         var failingIDs: Set<String> = []
-        private(set) var lineCalls: [String: Int] = [:]
         private(set) var chunkCalls: [String: [Int64]] = [:]
         init(refs: [TranscriptRef], linesByID: [String: [String]]) {
             self.refs = refs
@@ -42,18 +41,16 @@ struct SessionScannerTests {
         }
 
         func discover() -> [TranscriptRef] { refs }
-        func lines(of ref: TranscriptRef) -> [String] {
-            lineCalls[ref.id, default: 0] += 1
-            return linesByID[ref.id] ?? []
-        }
 
-        func chunk(of ref: TranscriptRef, fromByteOffset offset: Int64) -> TranscriptChunk? {
+        func readLines(of ref: TranscriptRef, fromByteOffset offset: Int64, _ body: (Data) -> Void) -> Int64? {
             chunkCalls[ref.id, default: []].append(offset)
             guard !failingIDs.contains(ref.id) else { return nil }
             let all = linesByID[ref.id] ?? []
             guard offset <= Int64(all.count) else { return nil } // truncation
-            return TranscriptChunk(lines: Array(all.dropFirst(Int(offset))),
-                                   endOffset: Int64(all.count))
+            for line in all.dropFirst(Int(offset)) {
+                body(Data(line.utf8))
+            }
+            return Int64(all.count)
         }
     }
 
@@ -77,8 +74,8 @@ struct SessionScannerTests {
                                      desktopDetector: FakeDesktop(running: false))
         let result = await scanner.scan(now: now)
         #expect(result.sessions.map(\.id) == ["s2", "s1"])
-        #expect(result.snapshot.totalTokens == 400)
-        #expect(result.snapshot.runningCount == 0)
+        #expect(result.sessions.reduce(0) { $0 + $1.totalTokens } == 400)
+        #expect(result.sessions.allSatisfy { $0.running != .running })
     }
 
     @Test func appliesRunningResolution() async {
@@ -90,7 +87,7 @@ struct SessionScannerTests {
                                      desktopDetector: FakeDesktop(running: false))
         let result = await scanner.scan(now: now)
         #expect(result.sessions.first?.running == .running)
-        #expect(result.snapshot.runningCount == 1)
+        #expect(result.sessions.count { $0.running == .running } == 1)
     }
 
     @Test func reusesCacheForUnchangedFiles() async {
@@ -255,7 +252,7 @@ struct SessionScannerTests {
                                      desktopDetector: FakeDesktop(running: false))
         let result = await scanner.scan(now: now)
         #expect(result.sessions.isEmpty)
-        #expect(result.snapshot.totalTokens == 0)
+        #expect(result.transcriptURLs.isEmpty)
     }
 
     @Test func derivesProjectPathFromTranscriptCwd() async {

@@ -15,9 +15,9 @@ if CommandLine.arguments.contains("--dump-sessions") {
         let now = Date()
         let result = await scanner.scan(now: now)
         let codex = await codexScanner.scan(now: now)
-        print(
-            "sessions: \(result.sessions.count)  running: \(result.snapshot.runningCount)  total: \(Formatting.tokenCount(result.snapshot.totalTokens))",
-        )
+        let claudeRunning = result.sessions.filter { $0.running == .running }.count
+        let total = result.sessions.reduce(0) { $0 + $1.totalTokens }
+        print("sessions: \(result.sessions.count)  running: \(claudeRunning)  total: \(Formatting.tokenCount(total))")
         let rows = (result.sessions.prefix(20) + codex.sessions.prefix(20)).sorted { $0.totalTokens > $1.totalTokens }
         for s in rows {
             let dot = s.running == .running ? "●" : "○"
