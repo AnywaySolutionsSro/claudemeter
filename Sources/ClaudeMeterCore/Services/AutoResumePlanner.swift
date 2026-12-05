@@ -11,10 +11,26 @@ public struct ResumeWindow: Equatable, Sendable {
     public var deadline: Date
     /// Sessions already scheduled this window (never retried, to avoid double `continue`).
     public var fired: Set<String>
+    /// Sessions released for a retry whose last attempt may still have landed (iTerm2
+    /// timed out — it may have typed `continue` and answered late): not attempted
+    /// again before the date, so the transcript has time to show the `continue`,
+    /// which makes the session ineligible instead of typed into twice.
+    public var heldUntil: [String: Date]
 
-    public init(deadline: Date, fired: Set<String> = []) {
+    /// Two scans (~10 s apart): at least one scan skips the session.
+    public static let unconfirmedHoldSeconds: TimeInterval = 20
+
+    public init(deadline: Date, fired: Set<String> = [], heldUntil: [String: Date] = [:]) {
         self.deadline = deadline
         self.fired = fired
+        self.heldUntil = heldUntil
+    }
+
+    /// An attempt failed: let a later scan try `sessionID` again — right away, or with
+    /// `notBefore` only from then (an attempt that may have landed anyway).
+    public mutating func retry(_ sessionID: String, notBefore: Date? = nil) {
+        fired.remove(sessionID)
+        heldUntil[sessionID] = notBefore
     }
 }
 
@@ -27,9 +43,12 @@ public enum ResumeSkipReason: Equatable, Sendable {
     case unexpectedTTY(String)
     case notDrivable(String)
     case notEligible(String)
+    /// The last attempt timed out and may have landed; waiting for the transcript.
+    case unconfirmedAttempt
 
     public var detail: String {
         switch self {
+        case .unconfirmedAttempt: "last attempt timed out — waiting for its transcript before retrying"
         case .notRunning: "session no longer running"
         case .noUniqueProcess: "no unique live terminal for cwd"
         case .noControllingTTY: "no controlling tty"
@@ -142,6 +161,11 @@ public enum AutoResumePlanner {
 
             func skip(_ reason: ResumeSkipReason) {
                 skipped.append(ResumeSkip(sessionID: session.id, projectName: session.projectName, reason: reason))
+            }
+
+            if let until = active.heldUntil[session.id] {
+                guard now >= until else { skip(.unconfirmedAttempt); continue }
+                active.heldUntil[session.id] = nil
             }
 
             // A dead session's cwd may now host a DIFFERENT live session; the

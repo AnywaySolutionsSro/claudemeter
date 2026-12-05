@@ -10,7 +10,9 @@ import os
 /// from sleep the reset is only seen later. So instead of firing once, a refill
 /// opens a **retry window** (`AutoResumePlanner`): every scan re-attempts armed
 /// sessions that haven't fired yet until each fires or the window closes. A failed
-/// attempt un-marks the session so the next scan retries it. Every decision is
+/// attempt un-marks the session so the next scan retries it — except a timeout, which
+/// may have typed `continue` anyway: that one waits ~20 s, until the transcript could
+/// show the `continue` and make the session ineligible. Every decision is
 /// logged at `.notice` (persisted, unlike `.info`) so a miss is always traceable.
 ///
 /// The pure decision lives in `AutoResumePlanner`; this type only performs the
@@ -30,7 +32,7 @@ final class AutoResumeCoordinator {
     private let resumeWindowSeconds: Double
     private let now: () -> Date
     private let notify: (String) -> Void
-    private let log = Logger(subsystem: "com.jakubzak.claudemeter", category: "autoresume")
+    let log = Logger(subsystem: "com.jakubzak.claudemeter", category: "autoresume")
 
     /// Per-tool auto-resume state.
     /// Bumped when a tool is hidden; a scheduled resume from an earlier epoch is dropped.
@@ -109,16 +111,6 @@ final class AutoResumeCoordinator {
             )
         states[tool, default: ToolState()].notifiedFailures.remove(session.id) // a test always reports its outcome
         scheduleResume(target, text: settings.normalizedContinueText, after: 0, tool: tool)
-    }
-
-    /// The test resume's notification for a session that can't be driven.
-    private static func testSkipMessage(name: String, reason: ResumeSkipReason) -> String {
-        switch reason {
-        case .noUniqueProcess: "Test \(name): no unique live terminal found for its folder."
-        case let .notDrivable(kind): "Test \(name): \(kind) is not supported (iTerm2 only)."
-        case .noControllingTTY, .unexpectedTTY: "Test \(name): no controlling tty."
-        case .notRunning, .notEligible: "Test \(name): \(reason.detail)."
-        }
     }
 
     /// The account changed (sign-out): the last utilization belongs to someone else.
@@ -290,41 +282,6 @@ final class AutoResumeCoordinator {
         }
     }
 
-    /// A failed resume's one-per-window notification. A timeout is iTerm2 being busy,
-    /// not a permission problem.
-    private static func failureMessage(projectName: String, error: Error) -> String {
-        if error as? ResumeError == .timedOut {
-            return "Couldn't resume \(projectName): iTerm2 didn't respond in time — retrying quietly."
-        }
-        return "Couldn't resume \(projectName): \(String(describing: error)) — retrying quietly; "
-            + "check System Settings → Privacy & Security → Automation if this persists."
-    }
-
-    /// The Codex cutoff format is unverified: when a Codex window is exhausted, log
-    /// what each armed session's transcript ends with, so the first real cutoff can
-    /// be checked against `CodexCutoffDetector`. Once per blocking window.
-    private func logCodexTails(_ sessions: [SessionUsage], transcriptTail: (String) -> [String]) {
-        for session in sessions {
-            let tail = transcriptTail(session.id)
-            let verdict = CodexCutoffDetector().classify(tailLines: tail, isRunning: false)
-            let last = tail.last.map(Self.entryType) ?? "none"
-            log
-                .notice(
-                    "codex: \(session.projectName, privacy: .public): window exhausted — last entry \(last, privacy: .public), detector says \(String(describing: verdict), privacy: .public)",
-                )
-        }
-    }
-
-    /// `type/payload.type` of one transcript line (content is never logged).
-    private static func entryType(_ line: String) -> String {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
-            return "unparseable"
-        }
-        let type = object["type"] as? String ?? "?"
-        let payloadType = (object["payload"] as? [String: Any])?["type"] as? String
-        return payloadType.map { "\(type)/\($0)" } ?? type
-    }
-
     private func scheduleResume(_ target: ResumeTarget, text: String, after delay: Double, tool: AgentTool) {
         let tag = Self.tag(tool)
         let projectName = target.projectName
@@ -352,7 +309,7 @@ final class AutoResumeCoordinator {
                     .notice(
                         "\(tag, privacy: .public)\(projectName, privacy: .public): skip — \(reason, privacy: .public); will retry within window",
                     )
-                self.states[tool]?.window?.fired.remove(target.sessionID) // allow a later scan to retry
+                self.states[tool]?.window?.retry(target.sessionID) // allow a later scan to retry
                 return
             }
             do {
@@ -362,12 +319,18 @@ final class AutoResumeCoordinator {
             } catch {
                 // Most likely on the first ever fire: macOS Automation (TCC) permission
                 // not yet granted. Un-mark so the window keeps retrying — but notify
-                // only once per session per window (retries log every attempt).
+                // only once per session per window (retries log every attempt). A
+                // timeout may have typed `continue` anyway, so that retry waits until
+                // the transcript could show it (`ResumeWindow.retry(_:notBefore:)`).
                 self.log
                     .error(
                         "\(tag, privacy: .public)\(projectName, privacy: .public): resume FAILED — \(String(describing: error), privacy: .public)",
                     )
-                self.states[tool]?.window?.fired.remove(target.sessionID)
+                let unconfirmed = error as? ResumeError == .timedOut
+                self.states[tool]?.window?.retry(
+                    target.sessionID,
+                    notBefore: unconfirmed ? self.now().addingTimeInterval(ResumeWindow.unconfirmedHoldSeconds) : nil,
+                )
                 if self.states[tool, default: ToolState()].notifiedFailures.insert(target.sessionID).inserted {
                     self.notify(Self.failureMessage(projectName: projectName, error: error))
                 }
