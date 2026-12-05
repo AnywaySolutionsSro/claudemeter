@@ -10,15 +10,18 @@ enum UsageEvent {
 }
 
 /// Observable view-model that polls the usage API and publishes the latest snapshot plus
-/// derived state (history, burn rate, pace). See class comment in the original for the
-/// throttle/backoff/cache rationale.
+/// derived state (history, burn rate, pace). Throttle (≤ 1 call / 30 s), `Retry-After`
+/// backoff and the sign-out generation are `PollGate`'s; the last good body is cached on
+/// disk (`ResponseCache`) so a launch or a 429 still shows a reading.
 @MainActor
 final class UsageStore: ObservableObject {
     @Published private(set) var snapshot: UsageSnapshot?
     @Published private(set) var errorMessage: String?
     @Published private(set) var statusNote: String?
-    @Published private(set) var isLoading = false
     @Published private(set) var lastUpdated: Date?
+    /// Throttle, backoff, in-flight and sign-out generation (`PollGate`).
+    @Published private(set) var gate: PollGate
+    var isLoading: Bool { gate.isLoading }
 
     @Published private(set) var history: [UsageSample] = []
     @Published private(set) var burnEstimate: BurnEstimate?
@@ -39,8 +42,6 @@ final class UsageStore: ObservableObject {
     private let client: UsageClient
     private let decoder = UsageResponseDecoder()
     private var timer: Timer?
-    private var lastAttempt: Date?
-    private var backoffUntil: Date?
     /// Events only fire once we've seen a live reading this session, so the (possibly stale)
     /// on-disk cache never triggers spurious notifications on launch.
     private var hasLiveBaseline = false
@@ -59,6 +60,7 @@ final class UsageStore: ObservableObject {
         self.client = client
         self.refreshInterval = refreshInterval
         self.minFetchInterval = minFetchInterval
+        gate = PollGate(minInterval: minFetchInterval)
         loadCachedSnapshot()
         history = UsageHistory.load()
         recompute(now: Date())
@@ -78,15 +80,15 @@ final class UsageStore: ObservableObject {
     }
 
     /// Sign-out: forget everything, on disk too, so neither this run nor the next
-    /// launch shows the previous account's reading or pace.
+    /// launch shows the previous account's reading or pace. A fetch still in flight is
+    /// orphaned (`PollGate.reset`): its result never lands, nor reaches the cache.
     func clear() {
         stop()
+        gate.reset()
         snapshot = nil
         lastUpdated = nil
         errorMessage = nil
         statusNote = nil
-        lastAttempt = nil
-        backoffUntil = nil
         burnEstimate = nil
         paceRatio = nil
         history = []
@@ -96,10 +98,6 @@ final class UsageStore: ObservableObject {
         ResponseCache.remove()
         UsageHistory.clear()
     }
-
-    /// True once a reading has been fetched live in this run (the launch-time
-    /// on-disk cache doesn't count).
-    var hasLiveReading: Bool { hasLiveBaseline }
 
     /// The reading auto-resume may compare against to detect a refill: a live one,
     /// or a cached one young enough to be trusted as a baseline (an update relaunch,
@@ -115,37 +113,50 @@ final class UsageStore: ObservableObject {
 
     func refresh(force: Bool = false) async {
         let now = Date()
-        if let backoffUntil, now < backoffUntil { return }
-        if !force, let lastAttempt, now.timeIntervalSince(lastAttempt) < minFetchInterval { return }
-        guard !isLoading else { return }
-
-        isLoading = true
-        lastAttempt = now
-        defer { isLoading = false }
-
+        guard gate.allows(now: now, force: force) else { return }
+        let ticket = gate.begin(now: now)
+        let result: Result<UsageClient.Reading, Error>
         do {
-            let fresh = try await client.fetch()
-            let previous = snapshot
-            snapshot = fresh
-            lastUpdated = Date()
-            errorMessage = nil
-            statusNote = nil
-            backoffUntil = nil
-            consecutiveAuthFailures = 0
+            result = try await .success(client.fetch())
+        } catch {
+            result = .failure(error)
+        }
+        // Signed out while the request was in flight: drop it, cache included.
+        guard gate.end(ticket) else { return }
+        switch result {
+        case let .success(reading): apply(reading, now: now)
+        case let .failure(error): handle(error)
+        }
+    }
 
-            if let sample = fresh.sample(at: now) {
-                history = UsageHistory.append(sample, to: history)
-            }
-            recompute(now: now)
-            detectExtraUsage(current: fresh)
-            if hasLiveBaseline {
-                detectEvents(previous: previous, current: fresh, now: now)
-            }
-            hasLiveBaseline = true
-        } catch let UsageError.rateLimited(retryAfter) {
-            backoffUntil = Date().addingTimeInterval(retryAfter ?? 120)
+    private func apply(_ reading: UsageClient.Reading, now: Date) {
+        let fresh = reading.snapshot
+        ResponseCache.write(reading.body)
+        let previous = snapshot
+        snapshot = fresh
+        lastUpdated = Date()
+        errorMessage = nil
+        statusNote = nil
+        gate.succeeded()
+        consecutiveAuthFailures = 0
+
+        if let sample = fresh.sample(at: now) {
+            history = UsageHistory.append(sample, to: history)
+        }
+        recompute(now: now)
+        detectExtraUsage(current: fresh)
+        if hasLiveBaseline {
+            detectEvents(previous: previous, current: fresh, now: now)
+        }
+        hasLiveBaseline = true
+    }
+
+    private func handle(_ error: Error) {
+        switch error {
+        case let UsageError.rateLimited(retryAfter):
+            gate.backOff(retryAfter: retryAfter, fallback: Self.rateLimitFallback, now: Date())
             present(UsageError.rateLimited(retryAfter: retryAfter).errorDescription ?? "Rate limited.")
-        } catch UsageError.sessionExpired, AuthError.notAuthenticated {
+        case UsageError.sessionExpired, AuthError.notAuthenticated:
             consecutiveAuthFailures += 1
             if consecutiveAuthFailures >= 2 {
                 // Confirmed dead. Drop the stale reading here too (not only via the app's
@@ -158,10 +169,13 @@ final class UsageStore: ObservableObject {
             } else {
                 present(UsageError.sessionExpired.errorDescription ?? "Session expired.")
             }
-        } catch {
+        default:
             present((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
     }
+
+    /// Backoff after a 429 that came without a `Retry-After`.
+    private static let rateLimitFallback: TimeInterval = 120
 
     private func recompute(now: Date) {
         burnEstimate = BurnRate.estimate(samples: history, now: now)
