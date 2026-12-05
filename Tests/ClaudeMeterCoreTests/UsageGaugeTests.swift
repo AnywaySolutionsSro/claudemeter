@@ -4,7 +4,7 @@ import Testing
 
 struct UsageGaugeTests {
     private func bucket(_ utilization: Double) -> UsageBucket {
-        UsageBucket(utilization: utilization, resetsAt: Date(timeIntervalSince1970: 1_000), status: nil)
+        UsageBucket(utilization: utilization, resetsAt: Date(timeIntervalSince1970: 1_000))
     }
 
     @Test func percentLeftIsRemainder() {

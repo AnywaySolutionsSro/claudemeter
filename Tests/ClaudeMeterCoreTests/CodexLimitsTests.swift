@@ -59,10 +59,9 @@ struct CodexLimitsTests {
     }
 
     @Test func isPastReset() {
-        let window = weekly(100, resetsAt: resets)
-        #expect(!CodexLimits.isPastReset(window, now: observed))
-        #expect(CodexLimits.isPastReset(window, now: resets))
-        #expect(!CodexLimits.isPastReset(weekly(100, resetsAt: nil), now: .distantFuture))
+        #expect(!CodexLimits.isPast(resets, at: observed))
+        #expect(CodexLimits.isPast(resets, at: resets))
+        #expect(!CodexLimits.isPast(nil, at: .distantFuture))
     }
 
     @Test func testRefillDetectedWhenResetPasses() {

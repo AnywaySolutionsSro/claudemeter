@@ -80,29 +80,3 @@ extension AppDelegate {
         toolVisibility.limitTools(claudeSignedIn: claudeSignedIn, codexConnected: chatGPTAuth.isSignedIn)
     }
 }
-
-extension AppDelegate {
-    /// One Claude usage event → its notification. Claude titles name the tool only
-    /// once Codex is present, so a Claude-only user sees the pre-Codex copy.
-    func handle(_ event: UsageEvent) {
-        // A hidden Claude raises no limit alerts (extra-usage spend is money, so it still does).
-        let claudeShown = toolVisibility.showsClaude
-        switch event {
-        case let .reset(window):
-            if settings.notificationsEnabled, claudeShown {
-                notifications.notifyRefill(window, tool: .claude, codexPresent: sessionMonitor.codexPresent)
-            }
-        case let .crossedThreshold(threshold, window, eta):
-            if settings.notificationsEnabled, claudeShown {
-                notifications.notifyThreshold(
-                    threshold, window: window, etaToReset: eta, tool: .claude,
-                    codexPresent: sessionMonitor.codexPresent,
-                )
-            }
-        case let .extraUsage(alert, usage):
-            if settings.extraUsageNotificationsEnabled {
-                notifications.notifyExtraUsage(alert, usage: usage)
-            }
-        }
-    }
-}

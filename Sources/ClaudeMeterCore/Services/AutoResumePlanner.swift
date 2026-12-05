@@ -18,24 +18,6 @@ public struct ResumeWindow: Equatable, Sendable {
     }
 }
 
-/// One armed session that passed every gate this cycle and should be nudged now.
-/// The caller turns this into a `ResumeTarget` and applies the inter-session stagger.
-public struct PlannedResume: Equatable, Sendable {
-    public let sessionID: String
-    public let projectName: String
-    public let tty: String
-    public let pid: Int32
-    public let cwd: String
-
-    public init(sessionID: String, projectName: String, tty: String, pid: Int32, cwd: String) {
-        self.sessionID = sessionID
-        self.projectName = projectName
-        self.tty = tty
-        self.pid = pid
-        self.cwd = cwd
-    }
-}
-
 /// Why an armed session was not nudged this cycle. Surfaced for diagnostics so a
 /// silent miss can be traced (the old coordinator swallowed the eligibility skip).
 public enum ResumeSkipReason: Equatable, Sendable {
@@ -76,8 +58,9 @@ public struct ResumePlan: Equatable, Sendable {
     public let window: ResumeWindow?
     /// A refill was newly detected this cycle (for logging / a one-time notification).
     public let refillDetected: Bool
-    /// Sessions to nudge now, in order; the caller applies the stagger.
-    public let targets: [PlannedResume]
+    /// Armed sessions that passed every gate this cycle, to nudge now, in order; the
+    /// caller applies the stagger.
+    public let targets: [ResumeTarget]
     /// Armed sessions skipped this cycle, with reasons (diagnostic).
     public let skipped: [ResumeSkip]
     /// True on the cycle where the window expired with armed sessions still unfired.
@@ -151,35 +134,27 @@ public enum AutoResumePlanner {
                               targets: [], skipped: [], windowExpired: !unfired.isEmpty)
         }
 
-        // Map cwd -> unique live process (ambiguous cwd => skip, never type into the wrong tab).
-        let byCwd = Dictionary(grouping: processes, by: { $0.cwd })
-        let terminals = TerminalDetector()
-        var targets: [PlannedResume] = []
+        var targets: [ResumeTarget] = []
         var skipped: [ResumeSkip] = []
 
         for session in sessions where armedIDs.contains(session.id) {
             if active.fired.contains(session.id) { continue }
-            let name = session.projectName
 
             func skip(_ reason: ResumeSkipReason) {
-                skipped.append(ResumeSkip(sessionID: session.id, projectName: name, reason: reason))
+                skipped.append(ResumeSkip(sessionID: session.id, projectName: session.projectName, reason: reason))
             }
 
             // A dead session's cwd may now host a DIFFERENT live session; the
             // unique-process match below would happily target that one.
             guard session.running == .running else { skip(.notRunning); continue }
-            guard let matches = byCwd[session.projectPath], matches.count == 1 else {
-                skip(.noUniqueProcess); continue
+            // Unique process by cwd (ambiguous => skip, never the wrong tab), its tty, a
+            // drivable terminal.
+            let resolution = resolve(session: session, processes: processes,
+                                     executablePath: executablePath, parentPID: parentPID)
+            guard case let .target(target) = resolution else {
+                if case let .skip(reason) = resolution { skip(reason) }
+                continue
             }
-            let proc = matches[0]
-            guard let tty = proc.tty else { skip(.noControllingTTY); continue }
-            // Security: reject anything that is not a real tty device path.
-            guard tty.hasPrefix("/dev/tty") else { skip(.unexpectedTTY(tty)); continue }
-
-            let kind = terminals.detect(startPID: proc.pid,
-                                        executablePathForPID: executablePath,
-                                        parentPIDForPID: parentPID)
-            guard kind.isDrivable else { skip(.notDrivable(kind.displayName)); continue }
 
             // The live process means "alive"; isRunning=false because the tail, not
             // token activity, tells us whether a turn is in flight.
@@ -189,8 +164,7 @@ public enum AutoResumePlanner {
             }
 
             active.fired.insert(session.id)
-            targets.append(PlannedResume(sessionID: session.id, projectName: name,
-                                         tty: tty, pid: proc.pid, cwd: proc.cwd))
+            targets.append(target)
         }
 
         return ResumePlan(window: active, refillDetected: refilled,

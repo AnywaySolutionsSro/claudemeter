@@ -16,7 +16,22 @@ struct UsageInsightsTests {
         #expect(insights.burn == nil)
         #expect(insights.paceRatio == nil)
         #expect(insights.trend.isEmpty)
-        #expect(insights.history.isEmpty)
+        #expect(insights.maxedThisWeek == 0)
+        #expect(insights == .empty)
+    }
+
+    /// The dropdown re-renders every second; everything it shows is computed once,
+    /// when the history changes, never per body.
+    @Test func maxedSessionWindowsOfTheLastWeekAreCounted() {
+        let old = Date(timeIntervalSince1970: 1_799_000_000) // > 7 days before t0
+        let history = [
+            UsageSample(timestamp: old, sessionUtilization: 99, sessionResetsAt: old, weeklyUtilization: nil),
+            sample(0, 96), sample(10, 97), // the same window, maxed once
+            UsageSample(timestamp: t0.addingTimeInterval(3600), sessionUtilization: 100,
+                        sessionResetsAt: reset.addingTimeInterval(18000), weeklyUtilization: nil),
+        ]
+        let insights = UsageInsights.compute(history: history, now: t0.addingTimeInterval(3600))
+        #expect(insights.maxedThisWeek == 2)
     }
 
     @Test func burnTrendAndPaceComeFromTheHistory() {
@@ -27,7 +42,7 @@ struct UsageInsightsTests {
         #expect(insights.trend == [10, 12, 14, 30])
         // Half an hour is no "usual pace" yet.
         #expect(insights.paceRatio == nil)
-        #expect(insights.history == history)
+        #expect(insights.maxedThisWeek == 0)
     }
 
     private func weekly(_ hours: Double, _ used: Double) -> UsageSample {

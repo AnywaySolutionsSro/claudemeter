@@ -71,10 +71,4 @@ public struct UsageSnapshot: Equatable, Sendable {
         }
         return rows
     }
-
-    /// The window closest to its limit — the binding constraint right now.
-    public var mostConstrained: UsageBucket? {
-        ([fiveHour, sevenDay].compactMap(\.self) + allModelWeekly.map(\.bucket))
-            .max { $0.utilization < $1.utilization }
-    }
 }

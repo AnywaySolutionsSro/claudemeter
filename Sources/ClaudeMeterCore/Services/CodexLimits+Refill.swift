@@ -42,7 +42,7 @@ public extension CodexLimits {
     static func reachedWindow(_ reading: CodexLimitReading?, now: Date) -> LimitWindow? {
         guard let reading, reading.reachedType != nil,
               let fullest = reading.windows.max(by: isLessReached),
-              !isPastReset(fullest, now: now)
+              !isPast(fullest.resetsAt, at: now)
         else { return nil }
         let alone = CodexLimitReading(
             limitID: reading.limitID, observedAt: reading.observedAt, windows: [fullest], reachedType: nil,
@@ -53,10 +53,5 @@ public extension CodexLimits {
     private static func isLessReached(_ lhs: CodexWindowReading, _ rhs: CodexWindowReading) -> Bool {
         if lhs.usedPercent != rhs.usedPercent { return lhs.usedPercent < rhs.usedPercent }
         return (lhs.resetsAt ?? .distantFuture) < (rhs.resetsAt ?? .distantFuture)
-    }
-
-    private static func isPast(_ resetsAt: Date?, at date: Date) -> Bool {
-        guard let resetsAt else { return false }
-        return resetsAt <= date
     }
 }

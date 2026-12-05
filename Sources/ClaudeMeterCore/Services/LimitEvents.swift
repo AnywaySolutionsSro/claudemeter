@@ -33,6 +33,18 @@ public enum LimitEvents {
         }
         return events
     }
+
+    /// Whether a reading's events mean the account is running low — what runs the
+    /// user's low-usage Shortcut, once however many windows crossed. A model window
+    /// doesn't count: other models keep working.
+    public static func isRunningLow(_ events: [LimitEvent]) -> Bool {
+        events.contains { event in
+            if case let .crossed(threshold, window, _) = event {
+                return threshold >= 90 && window.kind != .model
+            }
+            return false
+        }
+    }
 }
 
 /// Notification identifiers, namespaced by tool so Claude's and Codex's same-named

@@ -22,7 +22,29 @@ Two SwiftPM targets, strict separation:
 
 Data flow: `AccountStore` (token in own Keychain item) → `UsageClient` (`GET /api/oauth/usage`)
 → `UsageResponseDecoder` → `UsageSnapshot` → `UsageStore` (`@Published`) → `MenuBarLabel`
-(NSImage pill) + `MenuContentView` (dropdown).
+(NSImage pill) + `MenuContentView` (dropdown). `UsageStore` polls every **5 min** (300 s), plus
+a refresh on popover-open and on wake, all behind a **≥ 30 s** minimum fetch interval
+(`PollGate`).
+
+**Limit alerts are one pipeline for both tools:** `LimitEvents.detect` → `LimitAlertTracker.ingest`.
+Claude's live readings reach it through `UsageStore.onLiveReading` (never the launch-time cache;
+`isFirst` re-seeds the baseline silently, the old `hasLiveBaseline` rule), Codex's through
+`SessionMonitor.onCodexLimits`. `ingest` returns the events, and `LimitEvents.isRunningLow`
+decides the low-usage Shortcut (a session/weekly crossing ≥ 90%, once per reading). Extra-usage
+alerts have their own callback (`onExtraUsageAlerts`).
+
+**History files** (`history.json`, `codex-history.json`) share one recording rule,
+`SampleHistory`: a changed figure is always recorded, an unchanged one at most every 5 min,
+4000 samples kept. They are written **atomically** (`SampleHistoryFile.save` throws; the app
+logs a failure in category `history`) — decoding is all-or-nothing, so a truncated write would
+wipe the history. `UsageInsights` (burn, pace, sparkline trend, maxed-this-week) is computed
+when a history changes and published by `UsageStore.insights` / `SessionMonitor.codexInsights`;
+`UsageInsightsView` only reads it (the dropdown re-renders every second).
+
+**Server numbers never reach `Int(_:)` unchecked:** `Int(_:)` traps on a finite out-of-range
+`Double`, and a trap while decoding the cached body is a crash loop. `Money` range-checks and
+uses `Int(exactly:)` (out of range = no reading); `UsageBucket` drops a reset outside
+1970…2286 (it would trap the countdown).
 
 ### Which limit windows exist depends on the account
 
@@ -73,7 +95,7 @@ server-side and not trackable.
 ### Extra usage feature (paid overage tracking, read-only)
 
 The **extra usage** allowance that bills on top of the subscription comes free with the
-usage reading `UsageStore` already makes every 30s — `extra_usage` and `spend` in the
+usage reading `UsageStore` already makes (every 5 min, ≥ 30 s apart) — `extra_usage` and `spend` in the
 same body. `UsageResponseDecoder` turns whichever reads cleanly into `ExtraUsage`
 (**`spend` wins**, mirroring `limits[]` over `seven_day_<model>`); it reaches the
 dropdown (`ExtraUsageSection`) and the widget (through `SessionSnapshot.extraUsage`,
@@ -120,7 +142,20 @@ gets `continue` typed into its iTerm2 tab. Pipeline:
   meaningful transcript entry is a `<synthetic>` `isApiErrorMessage` containing "limit").
 - **App**: `AutoResumeCoordinator` (@MainActor) runs the planner each ~10s scan and performs the
   side effects — scheduling (staggered), the `ITermDriver` (`NSAppleScript` `write text`, matched
-  by `tty`), the tty-reuse defense (`LibprocProcessProbe`), and notifications.
+  by `tty`), the tty-reuse defense (`LibprocProcessProbe`), and notifications. The session →
+  (unique process, tty, drivable terminal) gate is `AutoResumePlanner.resolve`, shared by the
+  planner and the Sessions window's test resume; both produce a core `ResumeTarget`.
+- **iTerm2 scripting** (`ITermScript`, core, tested): the scripts address **only iTerm2, never
+  System Events** — that needs a second Automation consent, and a declined one made every resume
+  fail. Whether iTerm2 runs is `NSRunningApplication` (bundle id `com.googlecode.iterm2`), checked
+  in Swift. The resume block is wrapped in `with timeout of 5 seconds` (it runs on the main
+  thread; AppleScript's default is ~2 min); a timeout (`-1712`) is `ResumeError.timedOut`, a
+  retryable failure the retry window re-attempts. The authorize script (`get version`) has no
+  timeout — it waits on the consent prompt.
+- **Master switch off** = each scan drops the tool's baseline and open window and cancels
+  scheduled resumes (`cancelPending`, same as a hidden tool), so re-enabling later can't read
+  the gap as a refill or post a late "window ended"; the sleep assertion is held only while
+  auto-resume is on *and* something is armed. "window exhausted" logs once per blocking window.
 
 **Retry window (critical).** A refill is detected on a *single* scan, but the gates (live process,
 eligible tail) may not all hold at that instant — and a reset during sleep is only seen on wake. So
@@ -261,8 +296,9 @@ Everything is tagged with `AgentTool` (`.claude`/`.codex`); `SessionUsage.tool` 
   both hidden (the last toggle on is disabled, and a hidden Claude comes back whenever Codex
   isn't available). A hidden tool leaves the dropdown, the battery, the widget (gauges and
   session rows and the running-count chip, via the optional `SessionSnapshot.hiddenTools`),
-  its limit alerts (`LimitAlertTracker.resetBaseline` while hidden, so the first reading after
-  showing it again seeds silently) and auto-resume (`AutoResumeCoordinator.handleScan(tools:)`
+  its limit alerts (Codex: `LimitAlertTracker.resetBaseline` while hidden, so the first reading
+  after showing it again seeds silently; Claude: `ingest(notify: false)` — the baseline keeps
+  advancing and the low-usage Shortcut still runs, as it always did) and auto-resume (`AutoResumeCoordinator.handleScan(tools:)`
   drops its baseline the same way and bumps a per-tool epoch that cancels already-scheduled
   staggered resumes); the Sessions window still lists everything.
   `showCodex` replaced `showCodexInMenuBar`: its stored value is migrated once and the old
@@ -550,15 +586,17 @@ CodeQL runs on `main` weekly as an advisory scan (Security tab).
   key). We add a global mouse-down monitor in `AppDelegate` to close on outside click. Keep it.
 - **The menu-bar label must redraw on data changes**, not just on a timer — `AppDelegate`
   subscribes to `UsageStore`/`AuthModel` `objectWillChange` (Combine). Without this the pill is
-  stale/blank until the next 30 s tick. Also redraw via `effectiveAppearance` so light/dark
+  stale/blank until the next 30 s label tick (`labelTimer`; the usage itself is polled every
+  5 min). Also redraw via `effectiveAppearance` so light/dark
   resolves correctly.
 - **`resets_at` is an ISO-8601 string with microseconds** (`...59.398499+00:00`). Swift's
   `ISO8601DateFormatter` only handles milliseconds, so `ISODate` strips fractional seconds. The
   CLI's own doc comment wrongly calls it epoch seconds — the decoder accepts both, but real data
   is the string.
-- **Rate limiting (HTTP 429) is easy to hit** when iterating. `UsageStore` throttles to ≤1
-  call/30 s, backs off honoring `Retry-After`, and serves the on-disk cache. Don't poll more
-  aggressively.
+- **Rate limiting (HTTP 429) is easy to hit** when iterating. `UsageStore` polls every 5 min
+  (`refreshInterval` 300 s) and throttles every fetch — timer, popover-open, wake — to ≥ 30 s
+  apart (`minFetchInterval`, `PollGate`), backs off honoring `Retry-After`, and serves the
+  on-disk cache. Don't poll more aggressively.
 - **OAuth loopback redirect** (`http://localhost:<port>/callback`) is what enables the one-click
   login (`LoopbackCallbackServer`). The manual paste flow uses the hosted callback instead.
   The server binds **127.0.0.1 only** (an `NWListener` without `requiredLocalEndpoint` listens

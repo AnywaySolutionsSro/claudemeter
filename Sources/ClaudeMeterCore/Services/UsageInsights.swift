@@ -1,33 +1,37 @@
 import Foundation
 
 /// What the dropdown's insight lines and sparkline need from a usage history: the
-/// burn rate, the pace against the user's usual, and the current window's trend.
+/// burn rate, the pace against the user's usual, the current window's trend and the
+/// session windows maxed this week. Computed once when the history changes (both
+/// tools publish one), never per view body — the dropdown re-renders every second.
 public struct UsageInsights: Equatable, Sendable {
-    /// The samples these were computed from, oldest first.
-    public let history: [UsageSample]
     public let burn: BurnEstimate?
     /// Current burn relative to the typical one (2.1 == 2.1× as fast), when known.
     public let paceRatio: Double?
     /// The current window's readings, oldest first, for the sparkline.
     public let trend: [Double]
+    /// Session windows that reached `UsageStats.maxedWindows`' threshold in the last week.
+    public let maxedThisWeek: Int
 
-    public static let empty = UsageInsights(history: [], burn: nil, paceRatio: nil, trend: [])
+    public static let empty = UsageInsights(burn: nil, paceRatio: nil, trend: [], maxedThisWeek: 0)
 
-    public init(history: [UsageSample], burn: BurnEstimate?, paceRatio: Double?, trend: [Double]) {
-        self.history = history
+    public init(burn: BurnEstimate?, paceRatio: Double?, trend: [Double], maxedThisWeek: Int) {
         self.burn = burn
         self.paceRatio = paceRatio
         self.trend = trend
+        self.maxedThisWeek = maxedThisWeek
     }
 
-    /// The same derivation Claude's `UsageStore` makes, for any history.
+    static let week: TimeInterval = 7 * 24 * 3600
+
+    /// Everything the insight lines show, from `history` (oldest first) at `now`.
     public static func compute(history: [UsageSample], now: Date) -> UsageInsights {
         let burn = BurnRate.estimate(samples: history, now: now)
         return UsageInsights(
-            history: history,
             burn: burn,
             paceRatio: paceRatio(history: history, burn: burn),
             trend: UsageStats.currentWindowTrend(samples: history),
+            maxedThisWeek: UsageStats.maxedWindows(samples: history, since: now.addingTimeInterval(-week)),
         )
     }
 

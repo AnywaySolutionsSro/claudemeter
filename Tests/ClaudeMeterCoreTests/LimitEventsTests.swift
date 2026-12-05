@@ -106,4 +106,28 @@ struct LimitEventsTests {
         #expect(NotificationIDs.claudeAlertsLabel(codexPresent: false) == "Usage notifications")
         #expect(NotificationIDs.claudeAlertsLabel(codexPresent: true) == "Claude limit alerts")
     }
+
+    // MARK: - Low-usage Shortcut
+
+    private func window(_ kind: LimitWindow.Kind) -> LimitWindow {
+        LimitWindow(kind: kind, label: "x", bucket: UsageBucket(utilization: 95, resetsAt: nil))
+    }
+
+    /// The Shortcut runs once a session or weekly window crosses 90%, however many
+    /// windows crossed in the same reading.
+    @Test func runsLowOnASessionOrWeeklyCrossingOf90() {
+        #expect(LimitEvents.isRunningLow([.crossed(90, window(.session), eta: nil)]))
+        #expect(LimitEvents.isRunningLow([.crossed(100, window(.weekly), eta: nil)]))
+        #expect(LimitEvents.isRunningLow([
+            .crossed(80, window(.session), eta: nil), .crossed(90, window(.weekly), eta: nil),
+        ]))
+    }
+
+    /// A model window doesn't run it: other models keep working.
+    @Test func notLowBelow90OrOnAModelWindowOrAReset() {
+        #expect(!LimitEvents.isRunningLow([]))
+        #expect(!LimitEvents.isRunningLow([.crossed(80, window(.session), eta: nil)]))
+        #expect(!LimitEvents.isRunningLow([.crossed(100, window(.model), eta: nil)]))
+        #expect(!LimitEvents.isRunningLow([.reset(window(.weekly))]))
+    }
 }

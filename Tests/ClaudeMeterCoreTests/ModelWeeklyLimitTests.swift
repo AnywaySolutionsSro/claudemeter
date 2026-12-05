@@ -130,11 +130,6 @@ struct ModelWeeklyLimitTests {
         #expect(snap.gauges.last?.percentLeft == 32)
     }
 
-    @Test func mostConstrainedConsidersModelWeeklyLimits() throws {
-        let snap = try decoder.decode(observed, fetchedAt: fetchedAt)
-        #expect(snap.mostConstrained?.utilization == 68)
-    }
-
     @Test func menuBarPrimaryStaysOnTheSession() throws {
         let snap = try decoder.decode(observed, fetchedAt: fetchedAt)
         #expect(snap.primary?.utilization == 17)

@@ -26,7 +26,6 @@ final class AutoResumeCoordinator {
     private let armed: ArmedSessions
     private let settings: Settings
     private let driver: TerminalResumeDriver
-    private let terminalDetector = TerminalDetector()
     private let staggerSeconds: Double
     private let resumeWindowSeconds: Double
     private let now: () -> Date
@@ -56,8 +55,9 @@ final class AutoResumeCoordinator {
         /// failure (e.g. missing Automation permission) fires dozens of identical
         /// notifications per window. Retries still log at .error every attempt.
         var notifiedFailures: Set<String> = []
-        /// The blocking window whose armed-session tails were already logged (Codex:
-        /// the cutoff format is unverified, so the first real one is worth a look).
+        /// The blocking window already logged, so it is logged once rather than every
+        /// scan (Codex also dumps the armed sessions' tails then: the cutoff format is
+        /// unverified, so the first real one is worth a look).
         var loggedBlock: String?
     }
 
@@ -93,45 +93,32 @@ final class AutoResumeCoordinator {
                     paths: @escaping (Int32) -> String?,
                     parents: @escaping (Int32) -> Int32) {
         let name = session.projectName
-        let index = SessionProcessIndex(processes: processes)
-        guard let proc = index.process(forCwd: session.projectPath) else {
-            log.notice("TEST \(name, privacy: .public): no unique live terminal for cwd")
-            notify("Test \(name): no unique live terminal found for its folder.")
-            return
-        }
-        guard let tty = proc.tty, tty.hasPrefix("/dev/tty") else {
-            log.notice("TEST \(name, privacy: .public): missing/unexpected tty")
-            notify("Test \(name): no controlling tty.")
-            return
-        }
-        let kind = terminalDetector.detect(startPID: proc.pid,
-                                           executablePathForPID: paths, parentPIDForPID: parents)
-        guard kind.isDrivable else {
-            log.notice("TEST \(name, privacy: .public): terminal \(kind.displayName, privacy: .public) not drivable")
-            notify("Test \(name): \(kind.displayName) is not supported (iTerm2 only).")
+        let resolution = AutoResumePlanner.resolve(session: session, processes: processes,
+                                                   executablePath: paths, parentPID: parents)
+        guard case let .target(target) = resolution else {
+            if case let .skip(reason) = resolution {
+                log.notice("TEST \(name, privacy: .public): \(reason.detail, privacy: .public)")
+                notify(Self.testSkipMessage(name: name, reason: reason))
+            }
             return
         }
         let tool = session.effectiveTool
         log
             .notice(
-                "\(Self.tag(tool), privacy: .public)TEST resume: typing into \(name, privacy: .public) on \(tty, privacy: .public)",
+                "\(Self.tag(tool), privacy: .public)TEST resume: typing into \(name, privacy: .public) on \(target.tty, privacy: .public)",
             )
         states[tool, default: ToolState()].notifiedFailures.remove(session.id) // a test always reports its outcome
-        scheduleResume(
-            ResumeTarget(sessionID: session.id, tty: tty,
-                         continueText: settings.normalizedContinueText,
-                         expectedPID: proc.pid, expectedCwd: proc.cwd),
-            after: 0, projectName: name, tool: tool,
-        )
+        scheduleResume(target, text: settings.normalizedContinueText, after: 0, tool: tool)
     }
 
-    /// Resolve the owning terminal for a session's cwd (for the UI's arm toggle).
-    func terminalKind(forCwd cwd: String,
-                      processes: [LiveProcess],
-                      paths: @escaping (Int32) -> String?,
-                      parents: @escaping (Int32) -> Int32) -> TerminalKind {
-        SessionProcessIndex(processes: processes)
-            .terminalKind(forCwd: cwd, detector: terminalDetector, paths: paths, parents: parents)
+    /// The test resume's notification for a session that can't be driven.
+    private static func testSkipMessage(name: String, reason: ResumeSkipReason) -> String {
+        switch reason {
+        case .noUniqueProcess: "Test \(name): no unique live terminal found for its folder."
+        case let .notDrivable(kind): "Test \(name): \(kind) is not supported (iTerm2 only)."
+        case .noControllingTTY, .unexpectedTTY: "Test \(name): no controlling tty."
+        case .notRunning, .notEligible: "Test \(name): \(reason.detail)."
+        }
     }
 
     /// The account changed (sign-out): the last utilization belongs to someone else.
@@ -188,6 +175,10 @@ final class AutoResumeCoordinator {
     ) {
         let tag = Self.tag(tool)
         guard settings.autoResumeEnabled else {
+            // Off means off: no baseline (re-enabling days later must not read the
+            // gap as a refill), no open window (no late "window ended"), and nothing
+            // already scheduled still types.
+            cancelPending(tool)
             log.debug("\(tag, privacy: .public)skip: master switch off")
             return
         }
@@ -215,10 +206,11 @@ final class AutoResumeCoordinator {
         state.lastWindows = usage.limitWindows
         state.lastScanAt = scanAt
         guard case let .clear(refilled) = gate else {
-            if case let .blocked(window) = gate {
+            // Logged once per blocking window, not on every 10-s scan.
+            if case let .blocked(window) = gate, state.loggedBlock != window.id {
+                state.loggedBlock = window.id
                 log.notice("\(tag, privacy: .public)skip: \(window.label, privacy: .public) window exhausted")
-                if tool == .codex, state.loggedBlock != window.id {
-                    state.loggedBlock = window.id
+                if tool == .codex {
                     logCodexTails(toolSessions.filter { armedIDs.contains($0.id) }, transcriptTail: transcriptTail)
                 }
             }
@@ -278,12 +270,7 @@ final class AutoResumeCoordinator {
                 .notice(
                     "\(tag, privacy: .public)\(target.projectName, privacy: .public): eligible — scheduling resume on \(target.tty, privacy: .public) in \(delay, format: .fixed(precision: 1))s",
                 )
-            scheduleResume(
-                ResumeTarget(sessionID: target.sessionID, tty: target.tty,
-                             continueText: continueText, expectedPID: target.pid,
-                             expectedCwd: target.cwd),
-                after: delay, projectName: target.projectName, tool: tool,
-            )
+            scheduleResume(target, text: continueText, after: delay, tool: tool)
             delay += staggerSeconds
         }
 
@@ -301,6 +288,16 @@ final class AutoResumeCoordinator {
                 )
             }
         }
+    }
+
+    /// A failed resume's one-per-window notification. A timeout is iTerm2 being busy,
+    /// not a permission problem.
+    private static func failureMessage(projectName: String, error: Error) -> String {
+        if error as? ResumeError == .timedOut {
+            return "Couldn't resume \(projectName): iTerm2 didn't respond in time — retrying quietly."
+        }
+        return "Couldn't resume \(projectName): \(String(describing: error)) — retrying quietly; "
+            + "check System Settings → Privacy & Security → Automation if this persists."
     }
 
     /// The Codex cutoff format is unverified: when a Codex window is exhausted, log
@@ -328,9 +325,9 @@ final class AutoResumeCoordinator {
         return payloadType.map { "\(type)/\($0)" } ?? type
     }
 
-    private func scheduleResume(_ target: ResumeTarget, after delay: Double, projectName: String,
-                                tool: AgentTool) {
+    private func scheduleResume(_ target: ResumeTarget, text: String, after delay: Double, tool: AgentTool) {
         let tag = Self.tag(tool)
+        let projectName = target.projectName
         let epoch = epochs[tool, default: 0]
         scheduledTools.insert(tool)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -345,7 +342,7 @@ final class AutoResumeCoordinator {
             let claude = probe.liveClaudeProcesses()
             let codex = probe.liveCodexProcesses()
             let check = ToolResumeGuard.verifyTTY(
-                target.tty, expectedPID: target.expectedPID, expectedCwd: target.expectedCwd,
+                target.tty, expectedPID: target.pid, expectedCwd: target.cwd,
                 own: tool == .codex ? codex : claude, other: tool == .codex ? claude : codex,
             )
             guard check == .clear else {
@@ -359,7 +356,7 @@ final class AutoResumeCoordinator {
                 return
             }
             do {
-                try self.driver.resume(target)
+                try self.driver.resume(target, text: text)
                 self.log.notice("\(tag, privacy: .public)resumed \(projectName, privacy: .public)")
                 self.notify(tool == .codex ? "▶︎ Resumed \(projectName) (Codex)" : "▶︎ Resumed \(projectName)")
             } catch {
@@ -372,10 +369,7 @@ final class AutoResumeCoordinator {
                     )
                 self.states[tool]?.window?.fired.remove(target.sessionID)
                 if self.states[tool, default: ToolState()].notifiedFailures.insert(target.sessionID).inserted {
-                    self
-                        .notify(
-                            "Couldn't resume \(projectName): \(String(describing: error)) — retrying quietly; check System Settings → Privacy & Security → Automation if this persists.",
-                        )
+                    self.notify(Self.failureMessage(projectName: projectName, error: error))
                 }
             }
         }
@@ -408,7 +402,8 @@ extension AutoResumeCoordinator {
                        paths: paths, parents: parents)
     }
 
-    /// A hidden tool: drop its baseline and cancel its already-scheduled resumes.
+    /// A hidden tool, or the master switch off: drop its baseline and open window, and
+    /// cancel its already-scheduled resumes.
     private func cancelPending(_ tool: AgentTool) {
         if states[tool] != nil { states[tool] = nil }
         if scheduledTools.remove(tool) != nil { epochs[tool, default: 0] += 1 }
