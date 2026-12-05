@@ -42,7 +42,7 @@ extension AppDelegate {
             .sink { [weak self] _ in
                 guard let self else { return }
                 if self.settings.codexNotificationsEnabled { self.notifications.requestAuthorization() }
-                self.updateLabel()
+                self.scheduleLabelUpdate()
             }
             .store(in: &cancellables)
         // A new reading, or a reset passing, changes Codex's half of the battery.
@@ -50,7 +50,7 @@ extension AppDelegate {
             .removeDuplicates()
             .dropFirst()
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.updateLabel() }
+            .sink { [weak self] _ in self?.scheduleLabelUpdate() }
             .store(in: &cancellables)
         installCodexLive()
     }

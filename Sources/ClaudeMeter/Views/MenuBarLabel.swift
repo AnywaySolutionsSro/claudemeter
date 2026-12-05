@@ -7,18 +7,10 @@ enum MenuBarLabel {
     /// Claude brand orange, from the shared `ToolPalette`.
     static let claudeOrange = NSColor(tool: .claude)
 
-    static func image(
-        mode: DisplayMode,
-        signedIn: Bool,
-        snapshot: UsageSnapshot?,
-        burn: BurnEstimate?,
-        errorMessage: String?,
-        now: Date,
-        scale: TextScale,
-    ) -> NSImage {
+    /// Draws Claude's label from its resolved content (`content(mode:…)`), so a caller can
+    /// compare what would be drawn before paying for the rasterisation.
+    static func image(content: MenuBarContent, scale: TextScale) -> NSImage {
         let (font, verticalPadding) = metrics(for: scale)
-        let content = content(mode: mode, signedIn: signedIn, bucket: snapshot?.primary, burn: burn,
-                              errorMessage: errorMessage, now: now)
         switch content {
         case .signIn:
             return pill(text: "Sign in", textColor: .labelColor, borderColor: claudeOrange,

@@ -593,10 +593,15 @@ CodeQL runs on `main` weekly as an advisory scan (Security tab).
 - **`.transient` popovers don't auto-close for a background agent** (the window never becomes
   key). We add a global mouse-down monitor in `AppDelegate` to close on outside click. Keep it.
 - **The menu-bar label must redraw on data changes**, not just on a timer — `AppDelegate`
-  subscribes to `UsageStore`/`AuthModel` `objectWillChange` (Combine). Without this the pill is
-  stale/blank until the next 30 s label tick (`labelTimer`; the usage itself is polled every
-  5 min). Also redraw via `effectiveAppearance` so light/dark
-  resolves correctly.
+  subscribes to `UsageStore`/`AuthModel`/`Settings`/`ChatGPTAuthModel` `objectWillChange`
+  (Combine, `AppDelegate+Label`). Without this the pill is stale/blank until the next 30 s label
+  tick (`labelTimer`; the usage itself is polled every 5 min). Also redraw via
+  `effectiveAppearance` (KVO on the status button + the theme notification) so light/dark
+  resolves correctly. The four publishers are merged and **coalesced** into one redraw on the
+  next run-loop turn (`scheduleLabelUpdate`), and `updateLabel` skips the rasterisation when
+  `MenuBarRenderKey` (what is drawn — the resolved `MenuBarContent` or battery figures — plus
+  mode, text size and appearance name) is unchanged: one usage refresh used to rasterise the
+  image ~9 times. Anything new the label draws must go into that key, or it won't redraw.
 - **`resets_at` is an ISO-8601 string with microseconds** (`...59.398499+00:00`). Swift's
   `ISO8601DateFormatter` only handles milliseconds, so `ISODate` strips fractional seconds. The
   CLI's own doc comment wrongly calls it epoch seconds — the decoder accepts both, but real data
