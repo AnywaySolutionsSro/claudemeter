@@ -61,6 +61,13 @@ public enum UpdatePolicy {
         return .keep
     }
 
+    /// Whether "install on next restart" (`pending`, the stored version string) names
+    /// this stage. Compared as versions, so a stray `v` prefix still matches.
+    public static func isPendingInstall(_ pending: String?, of staged: StagedUpdate) -> Bool {
+        guard let pending, let version = AppVersion(pending) else { return false }
+        return version == staged.version
+    }
+
     /// `current == nil` means the running build has no parsable version (a dev build
     /// whose Info.plist still holds `$(MARKETING_VERSION)`): never offer an update.
     public static func decide(current: AppVersion?, latest: ReleaseInfo?, skipped: AppVersion?) -> UpdateDecision {

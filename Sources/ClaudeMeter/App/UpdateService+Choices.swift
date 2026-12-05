@@ -33,18 +33,22 @@ extension UpdateService {
     }
 
     /// Quit-time hook: perform a deferred install synchronously (no relaunch — the user
-    /// is leaving). Errors are logged; the stage stays for the next launch to retry.
+    /// is leaving). Skips the revocation round-trip (main thread, at quit; the stage was
+    /// revocation-checked when staged). On failure the error is logged and the stage is
+    /// discarded with the deferral — the next launch does not retry it; the next update
+    /// check downloads the release again.
     func installPendingOnQuit() {
         guard case .ready = state, isDeferredToRestart, let staged, case let .inPlace(bundleURL) = installMode
         else { return }
         do {
-            try installer.installNow(staged, over: bundleURL, relaunch: false)
+            try installer.installNow(staged, over: bundleURL, relaunch: false, checkRevocation: false)
             settings.pendingInstallVersion = nil
         } catch {
             log
                 .error(
                     "quit-time install of \(staged.release.tagName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)",
                 )
+            discardStage(staged)
         }
     }
 }

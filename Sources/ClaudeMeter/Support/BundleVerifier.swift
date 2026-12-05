@@ -23,12 +23,16 @@ enum BundleVerifier {
             + " and certificate leaf[subject.OU] = \"\(teamID)\""
             + " and identifier \"\(bundleID)\""
 
-    static func verify(bundleURL: URL, expectedVersion: AppVersion) throws {
-        try verifySignature(bundleURL: bundleURL)
+    /// `checkRevocation: false` skips only the OCSP round-trip — for the quit-time swap,
+    /// which runs synchronously on the main thread, of a stage that already passed the
+    /// full check when it was staged. Signature, team, bundle id, nested code and
+    /// version are checked either way.
+    static func verify(bundleURL: URL, expectedVersion: AppVersion, checkRevocation: Bool = true) throws {
+        try verifySignature(bundleURL: bundleURL, checkRevocation: checkRevocation)
         try verifyInfoPlist(bundleURL: bundleURL, expectedVersion: expectedVersion)
     }
 
-    private static func verifySignature(bundleURL: URL) throws {
+    private static func verifySignature(bundleURL: URL, checkRevocation: Bool) throws {
         var staticCode: SecStaticCode?
         let created = SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &staticCode)
         guard created == errSecSuccess, let code = staticCode else {
@@ -40,15 +44,14 @@ enum BundleVerifier {
             throw UpdateError.signatureInvalid("SecRequirementCreateWithString \(parsed)")
         }
         var error: Unmanaged<CFError>?
-        // Revocation is enforced (one OCSP round-trip per install): the updater writes the
-        // bundle without quarantine, so Gatekeeper never assesses it — this check is the
-        // only thing standing between a revoked Developer ID key and a silent install.
-        // `kSecCSEnforceRevocationChecks` (CSCommon.h, 1 << 30) isn't imported into Swift.
+        // Revocation is enforced (one OCSP round-trip) when staging and on "Restart now":
+        // the updater writes the bundle without quarantine, so Gatekeeper never assesses
+        // it — this check is the only thing standing between a revoked Developer ID key
+        // and a silent install. `kSecCSEnforceRevocationChecks` (CSCommon.h, 1 << 30)
+        // isn't imported into Swift.
         let enforceRevocationChecks: UInt32 = 1 << 30
-        let flags = SecCSFlags(
-            rawValue: kSecCSCheckNestedCode | kSecCSStrictValidate | kSecCSCheckAllArchitectures
-                | enforceRevocationChecks,
-        )
+        let base = kSecCSCheckNestedCode | kSecCSStrictValidate | kSecCSCheckAllArchitectures
+        let flags = SecCSFlags(rawValue: checkRevocation ? base | enforceRevocationChecks : base)
         let status = SecStaticCodeCheckValidityWithErrors(code, flags, requirement, &error)
         guard status == errSecSuccess else {
             let detail = error?.takeRetainedValue().localizedDescription ?? "OSStatus \(status)"

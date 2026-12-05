@@ -73,6 +73,16 @@ struct UpdateStagingPolicyTests {
         #expect(try JSONDecoder().decode(StagedUpdate.self, from: data) == original)
     }
 
+    // MARK: - "Install on next restart" names a stage
+
+    @Test func aPendingInstallNamesTheStageOfThatVersionOnly() {
+        #expect(UpdatePolicy.isPendingInstall("01.06.00", of: staged("01.06.00")))
+        #expect(UpdatePolicy.isPendingInstall("v01.06.00", of: staged("01.06.00")))
+        #expect(!UpdatePolicy.isPendingInstall("01.07.00", of: staged("01.06.00")))
+        #expect(!UpdatePolicy.isPendingInstall(nil, of: staged("01.06.00")))
+        #expect(!UpdatePolicy.isPendingInstall("garbage", of: staged("01.06.00")))
+    }
+
     @Test func reminderIsTwoHours() {
         #expect(UpdatePolicy.reminderDate(from: now) == now.addingTimeInterval(2 * 3600))
     }
