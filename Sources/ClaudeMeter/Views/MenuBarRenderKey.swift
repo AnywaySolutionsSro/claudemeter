@@ -4,6 +4,9 @@ import ClaudeMeterCore
 /// Everything the menu-bar image and slot depend on. `AppDelegate.updateLabel` skips the
 /// rasterisation when it is unchanged: one usage refresh fires several `objectWillChange`s,
 /// and the 30 s tick mostly finds the same figures.
+///
+/// The display's backing scale is deliberately not part of it: every image carries a 1x
+/// and a 2x bitmap (`MenuBarLabel.draw`), so a move between displays needs no redraw.
 struct MenuBarRenderKey: Equatable {
     /// What gets drawn, per the tools the battery shows.
     enum Drawing: Equatable {
