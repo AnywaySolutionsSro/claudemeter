@@ -14,11 +14,11 @@ import os
 struct ITermDriver: TerminalResumeDriver {
     private let log = Logger(subsystem: "com.jakubzak.claudemeter", category: "iterm")
 
-    func resume(_ target: ResumeTarget) throws {
+    func resume(_ target: ResumeTarget, text: String) throws {
         guard !target.tty.isEmpty else { throw ResumeError.missingTTY }
         // Defense in depth: the planner validates this too, but the driver is the
         // trust boundary before AppleScript interpolation — `ITermScript` re-asserts it.
-        guard let source = ITermScript.resume(tty: target.tty, text: target.continueText) else {
+        guard let source = ITermScript.resume(tty: target.tty, text: text) else {
             throw ResumeError.invalidTTY(target.tty)
         }
         guard Self.isRunning else { throw ResumeError.terminalNotRunning }

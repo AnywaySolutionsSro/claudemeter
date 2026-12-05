@@ -8,12 +8,10 @@ import Foundation
 public struct UsageBucket: Equatable, Sendable {
     public let utilization: Double
     public let resetsAt: Date?
-    public let status: String?
 
-    public init(utilization: Double, resetsAt: Date?, status: String? = nil) {
+    public init(utilization: Double, resetsAt: Date?) {
         self.utilization = max(0, min(100, utilization))
         self.resetsAt = resetsAt.flatMap(UsageBucket.plausible)
-        self.status = status
     }
 
     /// Reset moments outside 1970…2286 are garbled server values: kept, they would
@@ -23,9 +21,6 @@ public struct UsageBucket: Equatable, Sendable {
     private static func plausible(_ date: Date) -> Date? {
         resetRange.contains(date.timeIntervalSince1970) ? date : nil
     }
-
-    /// Percentage of the window already used (0...100).
-    public var percentUsed: Double { utilization }
 
     /// Percentage of the window still available (0...100) — the "left" number.
     public var percentRemaining: Double { max(0, 100 - utilization) }

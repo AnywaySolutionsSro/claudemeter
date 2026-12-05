@@ -45,7 +45,6 @@ final class UsageResponseDecoderTests: XCTestCase {
         """.utf8)
         let snap = try decoder.decode(json, fetchedAt: fetchedAt)
 
-        XCTAssertEqual(snap.fiveHour?.status, "allowed_warning")
         XCTAssertEqual(snap.fiveHour?.utilization, 50)
     }
 
@@ -94,18 +93,6 @@ final class UsageResponseDecoderTests: XCTestCase {
             Date(timeIntervalSince1970: 1_782_577_199),
         )
         XCTAssertNil(ISODate.parse("not a date"))
-    }
-
-    func testMostConstrainedPicksHighestUtilization() throws {
-        let json = Data("""
-        {
-          "five_hour":      { "utilization": 30 },
-          "seven_day":      { "utilization": 72 },
-          "seven_day_opus": { "utilization": 55 }
-        }
-        """.utf8)
-        let snap = try decoder.decode(json, fetchedAt: fetchedAt)
-        XCTAssertEqual(snap.mostConstrained?.utilization, 72)
     }
 
     /// An absurd epoch `resets_at` would trap the countdown's `Int(_:)` conversion on

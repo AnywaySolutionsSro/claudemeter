@@ -26,7 +26,6 @@ final class AutoResumeCoordinator {
     private let armed: ArmedSessions
     private let settings: Settings
     private let driver: TerminalResumeDriver
-    private let terminalDetector = TerminalDetector()
     private let staggerSeconds: Double
     private let resumeWindowSeconds: Double
     private let now: () -> Date
@@ -94,45 +93,32 @@ final class AutoResumeCoordinator {
                     paths: @escaping (Int32) -> String?,
                     parents: @escaping (Int32) -> Int32) {
         let name = session.projectName
-        let index = SessionProcessIndex(processes: processes)
-        guard let proc = index.process(forCwd: session.projectPath) else {
-            log.notice("TEST \(name, privacy: .public): no unique live terminal for cwd")
-            notify("Test \(name): no unique live terminal found for its folder.")
-            return
-        }
-        guard let tty = proc.tty, tty.hasPrefix("/dev/tty") else {
-            log.notice("TEST \(name, privacy: .public): missing/unexpected tty")
-            notify("Test \(name): no controlling tty.")
-            return
-        }
-        let kind = terminalDetector.detect(startPID: proc.pid,
-                                           executablePathForPID: paths, parentPIDForPID: parents)
-        guard kind.isDrivable else {
-            log.notice("TEST \(name, privacy: .public): terminal \(kind.displayName, privacy: .public) not drivable")
-            notify("Test \(name): \(kind.displayName) is not supported (iTerm2 only).")
+        let resolution = AutoResumePlanner.resolve(session: session, processes: processes,
+                                                   executablePath: paths, parentPID: parents)
+        guard case let .target(target) = resolution else {
+            if case let .skip(reason) = resolution {
+                log.notice("TEST \(name, privacy: .public): \(reason.detail, privacy: .public)")
+                notify(Self.testSkipMessage(name: name, reason: reason))
+            }
             return
         }
         let tool = session.effectiveTool
         log
             .notice(
-                "\(Self.tag(tool), privacy: .public)TEST resume: typing into \(name, privacy: .public) on \(tty, privacy: .public)",
+                "\(Self.tag(tool), privacy: .public)TEST resume: typing into \(name, privacy: .public) on \(target.tty, privacy: .public)",
             )
         states[tool, default: ToolState()].notifiedFailures.remove(session.id) // a test always reports its outcome
-        scheduleResume(
-            ResumeTarget(sessionID: session.id, tty: tty,
-                         continueText: settings.normalizedContinueText,
-                         expectedPID: proc.pid, expectedCwd: proc.cwd),
-            after: 0, projectName: name, tool: tool,
-        )
+        scheduleResume(target, text: settings.normalizedContinueText, after: 0, tool: tool)
     }
 
-    /// Resolve the owning terminal for a session's cwd (for the UI's arm toggle).
-    func terminalKind(forCwd cwd: String,
-                      processes: [LiveProcess],
-                      paths: @escaping (Int32) -> String?,
-                      parents: @escaping (Int32) -> Int32) -> TerminalKind {
-        SessionProcessIndex(processes: processes)
-            .terminalKind(forCwd: cwd, detector: terminalDetector, paths: paths, parents: parents)
+    /// The test resume's notification for a session that can't be driven.
+    private static func testSkipMessage(name: String, reason: ResumeSkipReason) -> String {
+        switch reason {
+        case .noUniqueProcess: "Test \(name): no unique live terminal found for its folder."
+        case let .notDrivable(kind): "Test \(name): \(kind) is not supported (iTerm2 only)."
+        case .noControllingTTY, .unexpectedTTY: "Test \(name): no controlling tty."
+        case .notRunning, .notEligible: "Test \(name): \(reason.detail)."
+        }
     }
 
     /// The account changed (sign-out): the last utilization belongs to someone else.
@@ -284,12 +270,7 @@ final class AutoResumeCoordinator {
                 .notice(
                     "\(tag, privacy: .public)\(target.projectName, privacy: .public): eligible — scheduling resume on \(target.tty, privacy: .public) in \(delay, format: .fixed(precision: 1))s",
                 )
-            scheduleResume(
-                ResumeTarget(sessionID: target.sessionID, tty: target.tty,
-                             continueText: continueText, expectedPID: target.pid,
-                             expectedCwd: target.cwd),
-                after: delay, projectName: target.projectName, tool: tool,
-            )
+            scheduleResume(target, text: continueText, after: delay, tool: tool)
             delay += staggerSeconds
         }
 
@@ -344,9 +325,9 @@ final class AutoResumeCoordinator {
         return payloadType.map { "\(type)/\($0)" } ?? type
     }
 
-    private func scheduleResume(_ target: ResumeTarget, after delay: Double, projectName: String,
-                                tool: AgentTool) {
+    private func scheduleResume(_ target: ResumeTarget, text: String, after delay: Double, tool: AgentTool) {
         let tag = Self.tag(tool)
+        let projectName = target.projectName
         let epoch = epochs[tool, default: 0]
         scheduledTools.insert(tool)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -361,7 +342,7 @@ final class AutoResumeCoordinator {
             let claude = probe.liveClaudeProcesses()
             let codex = probe.liveCodexProcesses()
             let check = ToolResumeGuard.verifyTTY(
-                target.tty, expectedPID: target.expectedPID, expectedCwd: target.expectedCwd,
+                target.tty, expectedPID: target.pid, expectedCwd: target.cwd,
                 own: tool == .codex ? codex : claude, other: tool == .codex ? claude : codex,
             )
             guard check == .clear else {
@@ -375,7 +356,7 @@ final class AutoResumeCoordinator {
                 return
             }
             do {
-                try self.driver.resume(target)
+                try self.driver.resume(target, text: text)
                 self.log.notice("\(tag, privacy: .public)resumed \(projectName, privacy: .public)")
                 self.notify(tool == .codex ? "▶︎ Resumed \(projectName) (Codex)" : "▶︎ Resumed \(projectName)")
             } catch {

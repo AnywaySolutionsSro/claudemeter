@@ -48,16 +48,16 @@ public enum CodexLimits {
         )
     }
 
-    /// The window's reset has passed with no newer reading — shown as "reset at …
-    /// · no reading since".
-    public static func isPastReset(_ window: CodexWindowReading, now: Date) -> Bool {
-        guard let resetsAt = window.resetsAt else { return false }
-        return resetsAt <= now
+    /// A reset moment that has passed by `date` (a window with no newer reading since
+    /// reads as full); no reset time never has.
+    static func isPast(_ resetsAt: Date?, at date: Date) -> Bool {
+        guard let resetsAt else { return false }
+        return resetsAt <= date
     }
 
     private static func bucket(_ window: CodexWindowReading, now: Date) -> UsageBucket {
         UsageBucket(
-            utilization: isPastReset(window, now: now) ? 0 : window.usedPercent,
+            utilization: isPast(window.resetsAt, at: now) ? 0 : window.usedPercent,
             resetsAt: window.resetsAt,
         )
     }

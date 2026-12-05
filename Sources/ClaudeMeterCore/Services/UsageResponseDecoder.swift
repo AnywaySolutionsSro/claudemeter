@@ -22,9 +22,7 @@ public struct UsageResponseDecoder {
             else {
                 return nil
             }
-            let resetsAt = parseResetsAt(object["resets_at"])
-            let status = object["status"] as? String
-            return UsageBucket(utilization: utilization, resetsAt: resetsAt, status: status)
+            return UsageBucket(utilization: utilization, resetsAt: parseResetsAt(object["resets_at"]))
         }
 
         return UsageSnapshot(
@@ -125,13 +123,7 @@ public struct UsageResponseDecoder {
             // model-wide one: the label doubles as the row/gauge identity.
             let surface = (scope["surface"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let label = surface.map { "\(name) · \($0)" } ?? name
-            let bucket = UsageBucket(
-                utilization: percent,
-                resetsAt: parseResetsAt(object["resets_at"]),
-                // `severity` ("normal", …) — a different vocabulary from the top-level
-                // buckets' `status`; nothing reads `status` today, kept for diagnostics.
-                status: object["severity"] as? String,
-            )
+            let bucket = UsageBucket(utilization: percent, resetsAt: parseResetsAt(object["resets_at"]))
             return ModelWeeklyLimit(
                 label: label,
                 bucket: bucket,
