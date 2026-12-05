@@ -17,11 +17,6 @@ public protocol ProcessProbing: Sendable {
 public extension ProcessProbing {
     /// Probes without Codex support (test fakes) report none.
     func liveCodexProcesses() -> [LiveProcess] { [] }
-
-    /// Working-directory path -> count of live `claude` processes whose cwd is that path.
-    func liveClaudeCwdCounts() -> [String: Int] {
-        LibprocProcessProbe.tally(processes: liveClaudeProcesses())
-    }
 }
 
 /// `ProcessProbing` backed by libproc (`proc_listpids`, `proc_pidpath`,
