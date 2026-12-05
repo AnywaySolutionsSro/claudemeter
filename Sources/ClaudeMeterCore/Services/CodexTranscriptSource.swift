@@ -46,7 +46,7 @@ public struct CodexTranscriptSource: CodexTranscriptDiscovering, @unchecked Send
         let sessionsRoot = codexHome.appendingPathComponent("sessions", isDirectory: true)
         guard let enumerator = fileManager.enumerator(
             at: sessionsRoot,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            includingPropertiesForKeys: TranscriptRef.resourceKeys + [.isRegularFileKey],
             options: [.skipsHiddenFiles],
         ) else {
             return []
@@ -60,12 +60,8 @@ public struct CodexTranscriptSource: CodexTranscriptDiscovering, @unchecked Send
         return refs
     }
 
-    public func lines(of ref: TranscriptRef) -> [String] {
-        TranscriptFileReader.lines(of: ref.url)
-    }
-
-    public func chunk(of ref: TranscriptRef, fromByteOffset offset: Int64) -> TranscriptChunk? {
-        TranscriptFileReader.chunk(of: ref.url, fromByteOffset: offset)
+    public func readLines(of ref: TranscriptRef, fromByteOffset offset: Int64, _ body: (Data) -> Void) -> Int64? {
+        TranscriptFileReader.forEachLine(of: ref.url, fromByteOffset: offset, body)
     }
 
     public func importedIDs() -> Set<String> {
@@ -86,11 +82,10 @@ public struct CodexTranscriptSource: CodexTranscriptDiscovering, @unchecked Send
     private func makeRef(url: URL, titles: [String: String]) -> TranscriptRef {
         let meta = cache.meta(forPath: url.path) { sessionMeta(of: url) }
         let id = meta?.id ?? fallbackID(of: url)
-        let modifiedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-            .contentModificationDate ?? Date(timeIntervalSince1970: 0)
+        let stamp = TranscriptRef.stamp(of: url)
         return TranscriptRef(
             id: id, url: url, origin: Self.origin(ofOriginator: meta?.originator),
-            title: titles[id], modifiedAt: modifiedAt,
+            title: titles[id], modifiedAt: stamp.modifiedAt, fileID: stamp.fileID,
         )
     }
 

@@ -13,7 +13,7 @@ struct TranscriptParserTests {
     // swiftlint:enable line_length
 
     @Test func parsesAssistantUsage() throws {
-        let r = try #require(parser.parseLine(assistantLine))
+        let r = try #require(parser.record(fromLine: Data(assistantLine.utf8)))
         #expect(r.model == "claude-opus-4-8")
         #expect(r.cwd == "/Users/x/code")
         #expect(r.tokens == TokenBreakdown(input: 28046, output: 414, cacheCreation: 19109, cacheRead: 15840))
@@ -23,29 +23,29 @@ struct TranscriptParserTests {
 
     @Test func missingMessageIDIsNil() throws {
         let line = #"{"type":"assistant","message":{"usage":{"output_tokens":5}}}"#
-        let r = try #require(parser.parseLine(line))
+        let r = try #require(parser.record(fromLine: Data(line.utf8)))
         #expect(r.messageID == nil)
     }
 
     @Test func ignoresNonAssistantLines() {
-        #expect(parser.parseLine(#"{"type":"user","message":{"content":"hi"}}"#) == nil)
-        #expect(parser.parseLine(#"{"type":"mode","mode":"normal"}"#) == nil)
+        #expect(parser.record(fromLine: Data(#"{"type":"user","message":{"content":"hi"}}"#.utf8)) == nil)
+        #expect(parser.record(fromLine: Data(#"{"type":"mode","mode":"normal"}"#.utf8)) == nil)
     }
 
     @Test func ignoresBlankAndGarbageLines() {
-        #expect(parser.parseLine("") == nil)
-        #expect(parser.parseLine("   ") == nil)
-        #expect(parser.parseLine("not json at all") == nil)
-        #expect(parser.parseLine("{ broken json") == nil)
+        #expect(parser.record(fromLine: Data("".utf8)) == nil)
+        #expect(parser.record(fromLine: Data("   ".utf8)) == nil)
+        #expect(parser.record(fromLine: Data("not json at all".utf8)) == nil)
+        #expect(parser.record(fromLine: Data("{ broken json".utf8)) == nil)
     }
 
     @Test func assistantWithoutUsageIsNil() {
-        #expect(parser.parseLine(#"{"type":"assistant","message":{"model":"m"}}"#) == nil)
+        #expect(parser.record(fromLine: Data(#"{"type":"assistant","message":{"model":"m"}}"#.utf8)) == nil)
     }
 
     @Test func missingTokenFieldsDefaultToZero() throws {
         let line = #"{"type":"assistant","message":{"usage":{"output_tokens":5}}}"#
-        let r = try #require(parser.parseLine(line))
+        let r = try #require(parser.record(fromLine: Data(line.utf8)))
         #expect(r.tokens == TokenBreakdown(input: 0, output: 5, cacheCreation: 0, cacheRead: 0))
     }
 
@@ -58,8 +58,8 @@ struct TranscriptParserTests {
         let noUsage = #"{"type":"assistant","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your limit"}]}}"#
         let zeroUsage = #"{"type":"assistant","message":{"id":"msg_s","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"#
         // swiftlint:enable line_length
-        #expect(parser.parseLine(noUsage) == nil)
-        #expect(parser.parseLine(zeroUsage) == nil)
+        #expect(parser.record(fromLine: Data(noUsage.utf8)) == nil)
+        #expect(parser.record(fromLine: Data(zeroUsage.utf8)) == nil)
         let parsed = parser.parse([noUsage, zeroUsage])
         #expect(parsed.records.isEmpty)
         #expect(parsed.malformedLineCount == 0)

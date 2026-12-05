@@ -106,7 +106,7 @@ struct CodexTranscriptSourceTests {
         )
         let source = CodexTranscriptSource(codexHome: home, fileManager: fm)
         let ref = try #require(source.discover().first)
-        #expect(source.lines(of: ref).count == 3)
+        #expect(TranscriptFileReader.lines(of: ref.url).count == 3)
         let chunk = try #require(source.chunk(of: ref, fromByteOffset: 0))
         #expect(chunk.lines == ["{\"a\":1}", "{\"b\":2}"])
         #expect(chunk.endOffset == 16)

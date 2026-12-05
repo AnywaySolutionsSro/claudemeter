@@ -50,7 +50,9 @@ public struct TranscriptParser: Sendable {
         case skipped
     }
 
-    public func parseLine(_ line: String) -> AssistantUsageRecord? {
+    /// The usage record one transcript line carries, or `nil`. Takes the line's
+    /// bytes straight from the file buffer: no `String` round trip.
+    public func record(fromLine line: Data) -> AssistantUsageRecord? {
         if case let .record(record) = classify(line) { return record }
         return nil
     }
@@ -59,7 +61,7 @@ public struct TranscriptParser: Sendable {
         var records: [AssistantUsageRecord] = []
         var malformed = 0
         for line in lines {
-            switch classify(line) {
+            switch classify(Data(line.utf8)) {
             case let .record(record): records.append(record)
             case .malformed: malformed += 1
             case .skipped: break
@@ -68,10 +70,13 @@ public struct TranscriptParser: Sendable {
         return ParsedTranscript(records: records, malformedLineCount: malformed)
     }
 
-    private func classify(_ line: String) -> LineOutcome {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+    /// Only lines that can hold the string `assistant` are worth a JSON parse: most
+    /// of a transcript's bytes are user / tool-result lines that never can.
+    private static let assistantProbe = JSONLine.Probe("assistant")
+
+    private func classify(_ line: Data) -> LineOutcome {
+        guard JSONLine.mayContain(line, Self.assistantProbe),
+              let root = JSONLine.object(line),
               root["type"] as? String == "assistant"
         else { return .skipped }
 

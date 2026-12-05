@@ -397,13 +397,13 @@ extension AutoResumeCoordinator {
         if tools.contains(.claude) {
             handleSnapshot(tool: .claude, usage: claudeUsage, sessions: inputs.sessions,
                            processes: inputs.processes,
-                           transcriptTail: { SessionMonitor.tailLines(forSessionID: $0) },
+                           transcriptTail: inputs.tailLines(forSessionID:),
                            paths: paths, parents: parents)
         }
         guard tools.contains(.codex) else { return }
         handleSnapshot(tool: .codex, usage: inputs.codexLimits, sessions: inputs.sessions,
                        processes: inputs.codexProcesses,
-                       transcriptTail: { SessionMonitor.tailLines(forSessionID: $0, tool: .codex) },
+                       transcriptTail: inputs.tailLines(forSessionID:),
                        scannedAt: inputs.scannedAt, codexReached: inputs.codexReached,
                        paths: paths, parents: parents)
     }

@@ -9,6 +9,13 @@ final class FormattingTests: XCTestCase {
         XCTAssertEqual(Formatting.percent(100), "100%")
     }
 
+    func testShortModelTrimsTheClaudePrefixOnly() {
+        XCTAssertEqual(Formatting.shortModel("claude-opus-4-8"), "opus-4-8")
+        XCTAssertEqual(Formatting.shortModel("gpt-5.1-codex"), "gpt-5.1-codex")
+        XCTAssertEqual(Formatting.shortModel("my-claude-model"), "my-claude-model")
+        XCTAssertEqual(Formatting.shortModel("claude-"), "")
+    }
+
     func testCountdownFormats() {
         XCTAssertEqual(Formatting.countdown(0), "now")
         XCTAssertEqual(Formatting.countdown(-5), "now")

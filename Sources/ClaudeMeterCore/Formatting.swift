@@ -28,6 +28,12 @@ public enum Formatting {
         return "\(rate)%/hr"
     }
 
+    /// A model id without the common `claude-` prefix, for compact display:
+    /// `claude-opus-4-8` → `opus-4-8`. Other ids pass through.
+    public static func shortModel(_ model: String) -> String {
+        model.hasPrefix("claude-") ? String(model.dropFirst("claude-".count)) : model
+    }
+
     /// Compact human-readable token count: `999`, `1.5K`, `28K`, `1.3M`.
     public static func tokenCount(_ tokens: Int) -> String {
         let n = Double(tokens)

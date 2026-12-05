@@ -58,7 +58,7 @@ struct ApiSpendSection: View {
         row("Month to date", Formatting.usd(snapshot.monthToDateUSD(now: now)))
         row("Last month", Formatting.usd(snapshot.previousMonthUSD(now: now)))
         ForEach(Array(snapshot.byModel(now: now).prefix(3)), id: \.model) { entry in
-            row(shortModel(entry.model), Formatting.usd(entry.amountUSD), indented: true)
+            row(Formatting.shortModel(entry.model), Formatting.usd(entry.amountUSD), indented: true)
         }
         if let note = store.statusNote {
             Text(note).font(scale.font(10)).foregroundStyle(.orange).lineLimit(2)
@@ -84,10 +84,5 @@ struct ApiSpendSection: View {
 
     private func updatedLabel(_ date: Date) -> String {
         Formatting.dateTime(date, style: settings.clockStyle)
-    }
-
-    /// `claude-sonnet-5` reads better as `sonnet-5` in a narrow dropdown.
-    private func shortModel(_ model: String) -> String {
-        model.hasPrefix("claude-") ? String(model.dropFirst("claude-".count)) : model
     }
 }
