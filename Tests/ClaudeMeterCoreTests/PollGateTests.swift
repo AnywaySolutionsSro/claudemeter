@@ -55,6 +55,18 @@ struct PollGateTests {
         #expect(gate.backoffUntil == later(RetryAfter.defaultDelay))
     }
 
+    @Test func anUnusableRetryAfterUsesTheStoresOwnFallback() {
+        // A header that parses but can't be used (inf, NaN, ≤ 0) is the same as none:
+        // the store's no-header delay applies, not the generic 60 s.
+        var gate = PollGate(minInterval: 30)
+        for unusable in [TimeInterval.infinity, -.infinity, .nan, 0, -5] {
+            gate.backOff(retryAfter: unusable, fallback: 120, now: now)
+            #expect(gate.backoffUntil == later(120))
+        }
+        gate.backOff(retryAfter: 30, fallback: 120, now: now)
+        #expect(gate.backoffUntil == later(30))
+    }
+
     @Test func aFixedBackoffIsUsedAsGiven() {
         var gate = PollGate(minInterval: 30)
         gate.backOff(for: 600, now: now)

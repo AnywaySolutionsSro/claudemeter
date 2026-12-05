@@ -55,12 +55,14 @@ public struct PollGate: Equatable, Sendable {
     }
 
     /// Back off per a server's `Retry-After`, clamped to 1 s…1 h (`RetryAfter.clamped`:
-    /// a non-finite or absurd value never parks polling for days); `fallback` when the
-    /// server sent none.
+    /// an absurd value never parks polling for days); the store's own `fallback` when
+    /// the server sent none — or one that can't be used (non-finite, ≤ 0), which is the
+    /// same as none.
     public mutating func backOff(
         retryAfter: TimeInterval?, fallback: TimeInterval = RetryAfter.defaultDelay, now: Date,
     ) {
-        let delay = retryAfter.map { RetryAfter.clamped($0) } ?? fallback
+        let usable = retryAfter.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let delay = usable.map { RetryAfter.clamped($0) } ?? fallback
         backoffUntil = now.addingTimeInterval(delay)
     }
 
