@@ -107,7 +107,8 @@ struct BatteryPillTests {
         #expect(layout.body == PillRect(x: 0, y: 0, width: 81, height: 18))
         let divider = try #require(layout.divider)
         #expect(divider == PillRect(x: 40, y: 1, width: 1, height: 16))
-        #expect(layout.body.midX == divider.midX)
+        // Centred: the divider's middle is the body's middle.
+        #expect(layout.body.x + layout.body.width / 2 == divider.x + divider.width / 2)
         #expect(layout.width == 81)
         #expect(layout.cells.map(\.tool) == [.claude, .codex])
         #expect(layout.cells.map(\.area) == [

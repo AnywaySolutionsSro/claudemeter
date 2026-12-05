@@ -15,7 +15,6 @@ public struct PillRect: Equatable, Sendable {
     }
 
     public var maxX: Double { x + width }
-    public var midX: Double { x + width / 2 }
 }
 
 /// The measured sizes a battery is laid out from. `cellTextWidth` is the *minimum* figure

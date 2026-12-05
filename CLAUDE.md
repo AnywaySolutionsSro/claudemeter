@@ -304,8 +304,7 @@ Everything is tagged with `AgentTool` (`.claude`/`.codex`); `SessionUsage.tool` 
   advancing and the low-usage Shortcut still runs, as it always did) and auto-resume (`AutoResumeCoordinator.handleScan(tools:)`
   drops its baseline the same way and bumps a per-tool epoch that cancels already-scheduled
   staggered resumes); the Sessions window still lists everything.
-  `showCodex` replaced `showCodexInMenuBar`: its stored value is migrated once and the old
-  key removed. Widget gauges follow the battery's rule — only connected, shown tools.
+  Widget gauges follow the battery's rule — only connected, shown tools.
 - **UI/alerts:** colours only via `ToolPalette` (Claude `#D97757`, Codex `#10A37F`; the widget
   reads them through `WidgetToolColor`). Notification ids and titles are namespaced per tool
   (`LimitEvents`, "Codex · …"), so same-named alerts never replace each other. All Codex UI stays
