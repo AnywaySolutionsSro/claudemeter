@@ -69,10 +69,9 @@ extension AppDelegate {
     }
 
     /// The Show Claude / Show Codex settings, resolved (never both hidden; Codex only
-    /// once it is present or signed in).
+    /// once it is present or signed in; Claude back while Codex isn't connected).
     var toolVisibility: ToolVisibility {
-        ToolVisibility(showClaude: settings.showClaude, showCodex: settings.showCodex,
-                       codexAvailable: sessionMonitor.codexPresent || chatGPTAuth.isSignedIn)
+        settings.toolVisibility(codexPresent: sessionMonitor.codexPresent, codexConnected: chatGPTAuth.isSignedIn)
     }
 
     /// The tools the menu-bar battery shows: connected and not hidden.

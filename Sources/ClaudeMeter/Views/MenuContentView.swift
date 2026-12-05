@@ -52,8 +52,7 @@ struct MenuContentView: View {
 
     /// Connected tools' data first, connect buttons last, hidden tools left out.
     private var visibility: ToolVisibility {
-        ToolVisibility(showClaude: settings.showClaude, showCodex: settings.showCodex,
-                       codexAvailable: monitor.codexPresent || chatGPT.isSignedIn)
+        settings.toolVisibility(codexPresent: monitor.codexPresent, codexConnected: chatGPT.isSignedIn)
     }
 
     private var plan: DropdownPlan {

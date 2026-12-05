@@ -294,7 +294,10 @@ Everything is tagged with `AgentTool` (`.claude`/`.codex`); `SessionUsage.tool` 
 - **Show Claude / Show Codex** (`Settings.showClaude` / `showCodex`, default on; Settings →
   General, shown once Codex is present or signed in). `ToolVisibility` resolves them: never
   both hidden (the last toggle on is disabled, and a hidden Claude comes back whenever Codex
-  isn't available). A hidden tool leaves the dropdown, the battery, the widget (gauges and
+  can't stand in for it — not available, hidden, or **not connected to ChatGPT**; the same
+  condition `canHide(.claude, …)` asks for, so signing out of ChatGPT never leaves a signed-in
+  Claude behind a "Sign in" pill with its alerts and auto-resume off). The app builds it in
+  one place, `Settings.toolVisibility(codexPresent:codexConnected:)`. A hidden tool leaves the dropdown, the battery, the widget (gauges and
   session rows and the running-count chip, via the optional `SessionSnapshot.hiddenTools`),
   its limit alerts (Codex: `LimitAlertTracker.resetBaseline` while hidden, so the first reading
   after showing it again seeds silently; Claude: `ingest(notify: false)` — the baseline keeps

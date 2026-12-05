@@ -2,19 +2,24 @@ import Foundation
 
 /// Which tools the user wants to see (Settings → General → Show Claude / Show Codex),
 /// resolved so the app never shows nothing: a hidden Claude comes back whenever Codex
-/// isn't shown (not available on this Mac, or hidden too).
+/// can't stand in for it — not available on this Mac, hidden too, or not connected to
+/// ChatGPT (no limits to show, so only a "Sign in" pill would be left).
 public struct ToolVisibility: Equatable, Sendable {
     /// Claude's surfaces (dropdown, battery, widget, alerts, auto-resume) are on.
     public let showsClaude: Bool
     /// Codex's surfaces are on. Never true while Codex is unavailable.
     public let showsCodex: Bool
 
-    /// - Parameter codexAvailable: Codex is present (transcripts found) or signed in to
-    ///   ChatGPT — the moment the toggles appear in Settings.
-    public init(showClaude: Bool, showCodex: Bool, codexAvailable: Bool) {
+    /// - Parameters:
+    ///   - codexAvailable: Codex is present (transcripts found) or signed in to ChatGPT —
+    ///     the moment the toggles appear in Settings.
+    ///   - codexConnected: signed in to ChatGPT, so Codex's limits can be shown. The same
+    ///     condition `canHide(.claude, …)` asks for, so signing out of ChatGPT undoes a
+    ///     hidden Claude instead of leaving its alerts and auto-resume silently off.
+    public init(showClaude: Bool, showCodex: Bool, codexAvailable: Bool, codexConnected: Bool) {
         let codex = showCodex && codexAvailable
         showsCodex = codex
-        showsClaude = showClaude || !codex
+        showsClaude = showClaude || !(codex && codexConnected)
     }
 
     public func shows(_ tool: AgentTool) -> Bool {
