@@ -37,8 +37,9 @@ struct AdminKeyStore {
     /// accepted trade-off (CLAUDE.md, "API spend"): don't reopen it.
     ///
     /// **The fallback is not optional.** The data-protection keychain requires
-    /// `com.apple.application-identifier`, which a dev build gets from its provisioning
-    /// profile but a **Developer ID release build does not have** — writes there fail with
+    /// `com.apple.application-identifier`, which only comes with a provisioning profile —
+    /// a **Developer ID release build does not have one** (and, since the unused App Group
+    /// entitlement was dropped, neither does a dev build) — writes there fail with
     /// `errSecMissingEntitlement`. Storing only in the data-protection keychain therefore
     /// works locally and silently breaks saving the key in every shipped build.
     private let keychain = Keychain(service: service, dataProtection: true)

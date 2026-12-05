@@ -458,8 +458,9 @@ signature, not the hardware). Jakub reviewed and accepted this on 2026-09-01: th
 the macOS norm for a Developer ID app, and **Anthropic's own Claude Code and Claude desktop
 app store their credentials in the same login keychain on the same machine**, as do Chrome,
 Arc, VS Code and NordVPN. Closing it would need the `keychain-access-groups` entitlement plus
-the Keychain Sharing capability on the App ID — feasible (the app already embeds a
-provisioning profile for App Groups) but not worth it for this. If you want to reduce risk,
+the Keychain Sharing capability on the App ID, and with it a provisioning profile —
+feasible but not worth it for this (the App Group entitlement that once brought a profile in
+was dropped as unused). If you want to reduce risk,
 reduce the credential's *privilege* (a service-account key, or an expiring key), not its
 storage tier.
 
@@ -642,7 +643,10 @@ CodeQL runs on `main` weekly as an advisory scan (Security tab).
   container** (`NSCocoaError 257 / EPERM`) — true for both raw files and `UserDefaults(suiteName:)`.
   The app can't be sandboxed (it needs libproc + `~/.claude` access), so the snapshot is delivered
   into the **widget's own container** (`~/Library/Containers/<widgetID>/Data/Documents/snapshot.json`),
-  which the widget always reads. See `SessionMonitor.widgetInboxURL()`.
+  which the widget always reads. See `SessionMonitor.widgetInboxURL()`. Nothing uses an App
+  Group any more, so neither target carries `com.apple.security.application-groups` — don't
+  add it back "for sharing": it can't share anything here, and it is what pulled a
+  provisioning profile into the signing.
 - **Widget supported sizes are cached by `chronod`.** After changing `.supportedFamilies`, a plain
   reinstall won't show new sizes — re-register the appex (`pluginkit -r` then `-a`), `killall
   chronod`, and remove/re-add the widget.
