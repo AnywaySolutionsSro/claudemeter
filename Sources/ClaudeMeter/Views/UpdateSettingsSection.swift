@@ -19,17 +19,13 @@ struct UpdateSettingsSection: View {
                 .disabled(updates.state.isBusy)
             statusText
             Spacer()
-            actions
         }
+        actions
         if case let .downloading(release, progress) = updates.state {
             UpdateProgressView(release: release, progress: progress)
         }
         if case .ready = updates.state {
-            HStack(spacing: scale.pt(10)) {
-                Spacer()
-                UpdateReadyActions(updates: updates)
-                Button("Skip this version") { updates.skipOffered() }.font(scale.font(11))
-            }
+            UpdateReadyActions(updates: updates, offersSkip: true)
         }
         if case let .downloadOnly(reason) = updates.installMode {
             Text("Updates open the download page instead of installing in place: \(reason)")
@@ -88,10 +84,12 @@ struct UpdateSettingsSection: View {
     /// install, which must keep a way to retry or skip.
     @ViewBuilder private var actions: some View {
         if let release = updates.state.offeredRelease, !updates.state.isBusy, updates.state.readyRelease == nil {
-            Button("Skip this version") { updates.skipOffered() }.font(scale.font(11))
-            Button(installLabel) { updates.install() }
-                .buttonStyle(.borderedProminent).font(scale.font(11))
-                .help(release.pageURL.absoluteString)
+            ButtonRow(spacing: scale.pt(10)) {
+                Button(installLabel) { updates.install() }
+                    .buttonStyle(.borderedProminent).font(scale.font(11))
+                    .help(release.pageURL.absoluteString)
+                Button("Skip this version") { updates.skipOffered() }.font(scale.font(11))
+            }
         }
     }
 

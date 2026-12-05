@@ -24,19 +24,23 @@ struct UpdateProgressView: View {
 }
 
 /// The three ways to answer "the update is ready": now, in two hours, or at the
-/// next restart. Shared by the banner and Settings. Once deferred to the next
-/// restart, only "Restart now" is left to offer.
+/// next restart. Shared by the banner and Settings (which adds "Skip this version").
+/// Once deferred to the next restart, only "Restart now" is left to offer.
 struct UpdateReadyActions: View {
     @ObservedObject var updates: UpdateService
+    var offersSkip = false
     @Environment(\.textScale) private var scale
 
     var body: some View {
-        HStack(spacing: scale.pt(8)) {
+        ButtonRow(spacing: scale.pt(8)) {
             Button("Restart now") { updates.install() }
                 .font(scale.font(11)).keyboardShortcut(.defaultAction)
             if !updates.isDeferredToRestart {
                 Button("Remind me in 2 hours") { updates.remindLater() }.font(scale.font(11))
                 Button("Install on next restart") { updates.installOnNextRestart() }.font(scale.font(11))
+            }
+            if offersSkip {
+                Button("Skip this version") { updates.skipOffered() }.font(scale.font(11))
             }
         }
     }
