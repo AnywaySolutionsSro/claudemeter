@@ -37,8 +37,8 @@ refuses anything else, so a badly named PR cannot be merged.
   the highest bump among them — `scripts/release-plan.sh` folds every commit since the
   previous release.
 - `CFBundleShortVersionString` = `MM.mm.pp`; `CFBundleVersion` = the workflow run number.
-  `project.yml`'s `MARKETING_VERSION` is only the fallback for local builds — nothing in the
-  repo needs bumping for a release.
+  `project.yml`'s `MARKETING_VERSION` (`99.00.00`, above any real release) is only the
+  fallback for local builds — nothing in the repo needs bumping for a release.
 - The tag is created by the workflow **after** a green, verified build (`gh release create
   --target <sha>`), so a failed run leaves no tag or release behind — just re-run it.
 - Dry-run the decision locally: `scripts/release-plan.sh v01.01.00` (prints the bump and

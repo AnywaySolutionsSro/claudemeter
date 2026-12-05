@@ -9,6 +9,14 @@ final class AppVersionTests: XCTestCase {
         XCTAssertEqual(AppVersion(" v01.10.00\n"), AppVersion(major: 1, minor: 10, patch: 0))
     }
 
+    /// project.yml's local-build fallback: parses, and sits above any real release, so a
+    /// dev build is never offered an "update" back to the published version.
+    func testLocalBuildFallbackParsesAndOutranksReleases() throws {
+        let fallback = try XCTUnwrap(AppVersion("99.00.00"))
+        XCTAssertEqual(fallback.description, "99.00.00")
+        XCTAssertGreaterThan(fallback, try XCTUnwrap(AppVersion("v01.20.05")))
+    }
+
     func testRejectsMalformedStrings() {
         XCTAssertNil(AppVersion(""))
         XCTAssertNil(AppVersion("01.02"))
