@@ -55,6 +55,11 @@ enum BundleVerifier {
         let status = SecStaticCodeCheckValidityWithErrors(code, flags, requirement, &error)
         guard status == errSecSuccess else {
             let detail = error?.takeRetainedValue().localizedDescription ?? "OSStatus \(status)"
+            // Apple's responder unreachable is not a verdict on the bundle; a certificate
+            // that IS revoked, and anything unrecognised, still is (`InstallFailure`).
+            if checkRevocation, InstallFailure(signingStatus: status) == .revocationUnreachable {
+                throw UpdateError.revocationUnreachable("OSStatus \(status): \(detail)")
+            }
             throw UpdateError.signatureInvalid(detail)
         }
     }

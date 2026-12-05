@@ -53,7 +53,9 @@ enum UpdateState: Equatable {
 /// quit was missed); "Skip this version" persists and discards the stage.
 @MainActor
 final class UpdateService: ObservableObject {
-    @Published private(set) var state: UpdateState = .idle
+    /// Written only by `UpdateService` and its own extensions (`+Stage`, `+Choices`);
+    /// everything else reads it.
+    @Published var state: UpdateState = .idle
     /// "Remind me later" until this date: the prompt is hidden and the notification
     /// fires again when it passes.
     @Published var snoozedUntil: Date?
@@ -182,26 +184,6 @@ final class UpdateService: ObservableObject {
             : UpdatePolicy.isCheckDue(lastCheck: settings.lastUpdateCheck, now: now)
         guard due else { return }
         check(userInitiated: false)
-    }
-
-    /// A stage left by an earlier run: install it now if the user asked for "next
-    /// restart" and the quit-time swap was missed, otherwise offer it again. A stage
-    /// for the running version (the quit-time swap worked) is cleaned up.
-    private func adoptStagedFromDisk() {
-        guard let found = installer.loadStaged() else { return }
-        switch UpdatePolicy.disposition(of: found, current: currentVersion, latest: nil) {
-        case .discard, .replace:
-            discardStage(found)
-        case .keep:
-            staged = found
-            state = .ready(found.release)
-            if isDeferredToRestart {
-                log.notice("pending \(found.release.tagName, privacy: .public) found at launch; installing")
-                install()
-            } else {
-                onUpdateReady?(found.release)
-            }
-        }
     }
 
     /// "Check now" from Settings — ignores the interval and the auto-check switch.
@@ -361,14 +343,7 @@ final class UpdateService: ObservableObject {
             do {
                 try await installer.install(staged, over: bundleURL)
             } catch {
-                let message = error.localizedDescription
-                log.error("install \(release.tagName, privacy: .public) failed: \(message, privacy: .public)")
-                // A stage that failed to install is never offered as `.ready` again: a
-                // failed swap has already deleted it, and a failed re-verification means
-                // it can't be trusted. "Try again" re-downloads (`staged` is nil now).
-                discardStage(staged)
-                state = .failed(release, message: message)
-                onInstallFailed?(message)
+                installFailed(release, stage: staged, error: error)
             }
         }
     }
@@ -404,7 +379,6 @@ final class UpdateService: ObservableObject {
         guard let release = state.offeredRelease, !state.isBusy else { return }
         settings.skippedUpdateVersion = release.version.description
         if let staged, staged.version == release.version { discardStage(staged) }
-        if settings.pendingInstallVersion == release.version.description { settings.pendingInstallVersion = nil }
         snoozedUntil = nil
         reminderTimer?.invalidate()
         log.notice("skipped \(release.tagName, privacy: .public)")

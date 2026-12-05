@@ -1,9 +1,48 @@
 import ClaudeMeterCore
 import Foundation
 
-/// Bookkeeping around the staged bundle: dropping it consistently, and keeping macOS
-/// from killing the app outright while an install waits for the next restart.
+/// Bookkeeping around the staged bundle: adopting it at launch, dropping it
+/// consistently (or keeping it after a failed install that wasn't its fault), and
+/// keeping macOS from killing the app outright while an install waits for the next
+/// restart.
 extension UpdateService {
+    /// A stage left by an earlier run: install it now if the user asked for "next
+    /// restart" and the quit-time swap was missed, otherwise offer it again. A stage
+    /// for the running version (the quit-time swap worked) is cleaned up.
+    func adoptStagedFromDisk() {
+        guard let found = installer.loadStaged() else { return }
+        switch UpdatePolicy.disposition(of: found, current: currentVersion, latest: nil) {
+        case .discard, .replace:
+            discardStage(found)
+        case .keep:
+            staged = found
+            state = .ready(found.release)
+            if isDeferredToRestart {
+                log.notice("pending \(found.release.tagName, privacy: .public) found at launch; installing")
+                install()
+            } else {
+                onUpdateReady?(found.release)
+            }
+        }
+    }
+
+    /// "Restart now" failed. A stage is kept only when the failure says nothing about it
+    /// — Apple's revocation responder was unreachable — so "Try again" installs it
+    /// without a re-download. Otherwise it is dropped: a failed swap has already deleted
+    /// it, and a failed re-verification (bad signature, a revoked certificate, the wrong
+    /// version) means it can't be trusted; "Try again" then re-downloads.
+    func installFailed(_ release: ReleaseInfo, stage: StagedUpdate, error: Error) {
+        let message = error.localizedDescription
+        let failure = (error as? UpdateError)?.installFailure ?? .untrusted
+        log
+            .error(
+                "install \(release.tagName, privacy: .public) failed (\(String(describing: failure), privacy: .public)): \(message, privacy: .public)",
+            )
+        if !failure.keepsStage { discardStage(stage) }
+        state = .failed(release, message: message)
+        onInstallFailed?(message)
+    }
+
     /// Delete `stage` from disk, forget it if it is the current one, and cancel an
     /// "install on next restart" that named it — so neither a launch nor a quit can
     /// try to install a bundle that is gone.
