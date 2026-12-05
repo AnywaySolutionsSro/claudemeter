@@ -1,31 +1,22 @@
+import ClaudeMeterCore
 import Foundation
 
-struct RefreshedToken {
-    let accessToken: String
-    let refreshToken: String?
-    let expiresAt: Date?
-}
-
-/// Exchanges a refresh token for a fresh access token at Anthropic's OAuth token endpoint,
-/// using Claude Code's public client id so the grant matches the stored credential.
+/// Exchanges a refresh token for fresh tokens at Anthropic's OAuth token endpoint, using
+/// the public client id (`AuthEndpoints`) so the grant matches the stored credential.
 struct TokenRefresher {
-    /// Claude Code's public OAuth client id (extracted from the CLI; not a secret).
-    static let clientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-    static let betaHeader = "oauth-2025-04-20"
-
-    let tokenURL = URL(string: "https://platform.claude.com/v1/oauth/token")!
     var session: URLSession = .shared
 
-    func refresh(refreshToken: String, now: Date = Date()) async throws -> RefreshedToken {
-        var request = URLRequest(url: tokenURL)
+    /// The refreshed tokens; the refresh token carries over when the response omits it.
+    func refresh(refreshToken: String, now: Date = Date()) async throws -> AuthTokens {
+        var request = URLRequest(url: AuthEndpoints.tokenURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(Self.betaHeader, forHTTPHeaderField: "anthropic-beta")
+        request.setValue(AuthEndpoints.betaHeader, forHTTPHeaderField: "anthropic-beta")
 
         let body: [String: Any] = [
             "grant_type": "refresh_token",
             "refresh_token": refreshToken,
-            "client_id": Self.clientID,
+            "client_id": AuthEndpoints.clientID,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -45,17 +36,11 @@ struct TokenRefresher {
             if [400, 401, 403].contains(http.statusCode) { throw UsageError.sessionExpired }
             throw UsageError.refreshFailed
         }
-        guard
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let access = json["access_token"] as? String
-        else {
+        guard let tokens = ClaudeTokenResponseDecoder.tokens(
+            from: data, previousRefreshToken: refreshToken, now: now,
+        ) else {
             throw UsageError.refreshFailed
         }
-
-        let newRefresh = json["refresh_token"] as? String
-        let expiresIn = (json["expires_in"] as? NSNumber)?.doubleValue
-        let expiresAt = expiresIn.map { now.addingTimeInterval($0) }
-
-        return RefreshedToken(accessToken: access, refreshToken: newRefresh, expiresAt: expiresAt)
+        return tokens
     }
 }

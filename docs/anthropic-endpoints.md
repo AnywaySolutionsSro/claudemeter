@@ -117,7 +117,7 @@ Public client used by Claude Code:
 | `client_id`    | `9d1c250a-e61b-44d9-88ed-5944d1962f5e`                         |
 | Authorize URL  | `https://claude.ai/oauth/authorize`                            |
 | Token URL      | `https://platform.claude.com/v1/oauth/token`                   |
-| Scopes         | `org:create_api_key user:profile user:inference`              |
+| Scopes         | Claude Code: `org:create_api_key user:profile user:inference`; ClaudeMeter asks for `user:profile` only (least privilege — it only reads usage; if the usage endpoint ever refuses that, add `user:inference` alone) |
 | Redirect (auto)| `http://localhost:<port>/callback`  (loopback — what we use)   |
 | Redirect (manual)| `https://platform.claude.com/oauth/code/callback`           |
 | PKCE           | `code_challenge_method=S256`                                   |
@@ -131,7 +131,7 @@ GET https://claude.ai/oauth/authorize
   &client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e
   &response_type=code
   &redirect_uri=http://localhost:<port>/callback
-  &scope=org:create_api_key user:profile user:inference
+  &scope=user:profile
   &code_challenge=<S256(verifier)>
   &code_challenge_method=S256
   &state=<random>

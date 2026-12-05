@@ -28,6 +28,9 @@ final class AuthModel: ObservableObject {
     private let login = OAuthLoginService()
     private var pending: OAuthLoginService.Request?
     private var server: LoopbackCallbackServer?
+    /// Bumped by every begin/cancel/sign-out (as in `ChatGPTAuthModel`), so a login that
+    /// finishes after it was cancelled or superseded never saves its tokens.
+    private var loginGeneration = 0
 
     init(account: AccountStore) {
         self.account = account
@@ -41,13 +44,17 @@ final class AuthModel: ObservableObject {
     func beginLogin() {
         errorMessage = nil
         state = .waitingForBrowser
-        Task { await runAutomaticLogin() }
+        let generation = newGeneration()
+        Task { await runAutomaticLogin(generation: generation) }
     }
 
-    private func runAutomaticLogin() async {
+    private func runAutomaticLogin(generation: Int) async {
         let server = LoopbackCallbackServer()
         self.server = server
-        defer { server.stop(); self.server = nil }
+        defer {
+            server.stop()
+            if self.server === server { self.server = nil }
+        }
 
         do {
             let port = try await server.start()
@@ -62,10 +69,11 @@ final class AuthModel: ObservableObject {
             guard let code = query["code"], query["state"] == request.state else {
                 throw AuthError.invalidResponse
             }
-            try await completeLogin(code: code, request: request)
+            try await completeLogin(code: code, request: request, generation: generation)
         } catch is CancellationError {
             // User cancelled; state already reset by cancel().
         } catch {
+            guard generation == loginGeneration else { return }
             present(error)
             state = .signedOut
         }
@@ -75,6 +83,7 @@ final class AuthModel: ObservableObject {
 
     func beginManualLogin() {
         errorMessage = nil
+        _ = newGeneration()
         let request = login.makeRequest(redirectURI: AuthEndpoints.redirectURI)
         pending = request
         NSWorkspace.shared.open(request.url)
@@ -86,10 +95,12 @@ final class AuthModel: ObservableObject {
         let code = pastedCode
         state = .connecting
         errorMessage = nil
+        let generation = loginGeneration
         Task {
             do {
-                try await completeLogin(code: code, request: pending)
+                try await completeLogin(code: code, request: pending, generation: generation)
             } catch {
+                guard generation == loginGeneration else { return }
                 present(error)
                 state = .awaitingCode
             }
@@ -98,8 +109,18 @@ final class AuthModel: ObservableObject {
 
     // MARK: - Shared
 
-    private func completeLogin(code: String, request: OAuthLoginService.Request) async throws {
+    /// A new login attempt: stops a previous automatic one and orphans anything in flight.
+    private func newGeneration() -> Int {
+        server?.stop()
+        server = nil
+        loginGeneration += 1
+        return loginGeneration
+    }
+
+    private func completeLogin(code: String, request: OAuthLoginService.Request, generation: Int) async throws {
         let tokens = try await login.exchange(code: code, request: request)
+        // Cancelled (or superseded, or signed out) during the exchange: drop the tokens.
+        guard generation == loginGeneration, !Task.isCancelled else { return }
         try account.save(tokens)
         pending = nil
         pastedCode = ""
@@ -109,8 +130,7 @@ final class AuthModel: ObservableObject {
     }
 
     func cancel() {
-        server?.stop()
-        server = nil
+        _ = newGeneration()
         pending = nil
         pastedCode = ""
         errorMessage = nil
@@ -118,6 +138,7 @@ final class AuthModel: ObservableObject {
     }
 
     func signOut() {
+        _ = newGeneration()
         account.clear()
         pastedCode = ""
         errorMessage = nil

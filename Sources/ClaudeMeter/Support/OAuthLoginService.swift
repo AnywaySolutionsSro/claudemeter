@@ -60,19 +60,9 @@ struct OAuthLoginService {
         guard let http = response as? HTTPURLResponse else { throw AuthError.invalidResponse }
         guard (200 ..< 300).contains(http.statusCode) else { throw AuthError.exchangeFailed(http.statusCode) }
 
-        guard
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let access = json["access_token"] as? String
-        else {
+        guard let tokens = ClaudeTokenResponseDecoder.tokens(from: data, previousRefreshToken: nil, now: now) else {
             throw AuthError.invalidResponse
         }
-
-        let refresh = json["refresh_token"] as? String
-        let expiresIn = (json["expires_in"] as? NSNumber)?.doubleValue
-        return AuthTokens(
-            accessToken: access,
-            refreshToken: refresh,
-            expiresAt: expiresIn.map { now.addingTimeInterval($0) },
-        )
+        return tokens
     }
 }
