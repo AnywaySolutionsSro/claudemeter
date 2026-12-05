@@ -2,12 +2,12 @@ import ClaudeMeterCore
 import SwiftUI
 
 /// The burn-rate / pace lines, sparkline and "Maxed N…" line under a tool's limit
-/// rows. Claude feeds it `UsageStore`'s history, Codex `SessionMonitor.codexInsights`.
+/// rows. Claude feeds it `UsageStore.insights`, Codex `SessionMonitor.codexInsights`.
+/// It only reads them: the dropdown re-renders every second, and the trend and maxed
+/// count scan up to 4000 samples, so they are computed when the history changes.
 struct UsageInsightsView: View {
     let snapshot: UsageSnapshot?
-    let history: [UsageSample]
-    let burn: BurnEstimate?
-    let paceRatio: Double?
+    let insights: UsageInsights
     let now: Date
     var tint: Color = .init(nsColor: MenuBarLabel.claudeOrange)
     @Environment(\.textScale) private var scale
@@ -15,7 +15,7 @@ struct UsageInsightsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: scale.pt(6)) {
             HStack(spacing: scale.pt(4)) {
-                if let burn, burn.isBurning {
+                if let burn = insights.burn, burn.isBurning {
                     Text("🔥 Spending ~\(Formatting.perHour(burn.percentPerHour))")
                         .font(scale.font(11, weight: .medium))
                     Text(burnDetail(burn))
@@ -28,19 +28,20 @@ struct UsageInsightsView: View {
             if let line = weeklyPaceLine {
                 Text(line).font(scale.font(11)).foregroundColor(.secondary)
             }
-            if let ratio = paceRatio, ratio >= 1.2 || ratio <= 0.8 {
+            if let ratio = insights.paceRatio, ratio >= 1.2 || ratio <= 0.8 {
                 Text(String(format: "%.1f× your usual pace", ratio))
                     .font(scale.font(10)).foregroundColor(.secondary)
             }
 
-            if sparklineValues.count >= 2 {
-                Sparkline(values: sparklineValues, top: SparklineScale.top(for: sparklineValues), color: tint)
+            if insights.trend.count >= 2 {
+                Sparkline(values: insights.trend, top: SparklineScale.top(for: insights.trend), color: tint)
                     .frame(height: scale.pt(28))
                     .padding(.top, scale.pt(2))
             }
 
-            if maxedThisWeek > 0 {
-                Text("Maxed \(maxedThisWeek) session window\(maxedThisWeek == 1 ? "" : "s") this week")
+            let maxed = insights.maxedThisWeek
+            if maxed > 0 {
+                Text("Maxed \(maxed) session window\(maxed == 1 ? "" : "s") this week")
                     .font(scale.font(10)).foregroundColor(.secondary)
             }
         }
@@ -57,10 +58,6 @@ struct UsageInsightsView: View {
         return "· won't max out before reset"
     }
 
-    private var sparklineValues: [Double] {
-        UsageStats.currentWindowTrend(samples: history)
-    }
-
     /// Only for weekly-only accounts, where the week is the window that matters.
     private var weeklyPaceLine: String? {
         guard
@@ -74,9 +71,5 @@ struct UsageInsightsView: View {
             return "📈 Ahead of the week — runs out in ~\(Formatting.countdown(runsOutIn))"
         }
         return "✅ On track for this week"
-    }
-
-    private var maxedThisWeek: Int {
-        UsageStats.maxedWindows(samples: history, since: now.addingTimeInterval(-7 * 24 * 3600))
     }
 }

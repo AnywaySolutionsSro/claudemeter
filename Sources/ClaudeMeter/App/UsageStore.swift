@@ -23,9 +23,10 @@ final class UsageStore: ObservableObject {
     @Published private(set) var gate: PollGate
     var isLoading: Bool { gate.isLoading }
 
-    @Published private(set) var history: [UsageSample] = []
-    @Published private(set) var burnEstimate: BurnEstimate?
-    @Published private(set) var paceRatio: Double?
+    /// Burn, pace, trend and maxed count, recomputed whenever a reading lands — the
+    /// same `UsageInsights` Codex publishes.
+    @Published private(set) var insights: UsageInsights = .empty
+    private var history: [UsageSample] = []
 
     /// Fired once per refresh with every threshold crossing and reset detected in it, so
     /// the app can notify / run Shortcuts — and collapse several crossings into one.
@@ -89,8 +90,7 @@ final class UsageStore: ObservableObject {
         lastUpdated = nil
         errorMessage = nil
         statusNote = nil
-        burnEstimate = nil
-        paceRatio = nil
+        insights = .empty
         history = []
         hasLiveBaseline = false
         consecutiveAuthFailures = 0
@@ -178,8 +178,7 @@ final class UsageStore: ObservableObject {
     private static let rateLimitFallback: TimeInterval = 120
 
     private func recompute(now: Date) {
-        burnEstimate = BurnRate.estimate(samples: history, now: now)
-        paceRatio = UsageInsights.paceRatio(history: history, burn: burnEstimate)
+        insights = UsageInsights.compute(history: history, now: now)
     }
 
     /// Emit threshold/reset events — only once a real prior reading exists (so a cold launch

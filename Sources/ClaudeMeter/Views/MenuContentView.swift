@@ -122,10 +122,7 @@ struct MenuContentView: View {
     }
 
     private var insights: some View {
-        UsageInsightsView(
-            snapshot: store.snapshot, history: store.history, burn: store.burnEstimate,
-            paceRatio: store.paceRatio, now: now,
-        )
+        UsageInsightsView(snapshot: store.snapshot, insights: store.insights, now: now)
     }
 
     @ViewBuilder private var cooldownBox: some View {

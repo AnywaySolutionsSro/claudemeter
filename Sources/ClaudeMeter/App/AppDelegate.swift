@@ -292,7 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let scale = settings.textScale
         let signedIn = auth.isSignedIn
         let snapshot = store.snapshot
-        let burn = store.burnEstimate
+        let burn = store.insights.burn
         let error = store.errorMessage
         let now = Date()
 
