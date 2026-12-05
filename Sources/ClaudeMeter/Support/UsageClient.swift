@@ -3,8 +3,13 @@ import Foundation
 
 /// Fetches live usage from `GET /api/oauth/usage`, refreshing the token once on a 401.
 struct UsageClient {
-    let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
-    let betaHeader = "oauth-2025-04-20"
+    /// A decoded reading plus the body it came from — the body is what `ResponseCache`
+    /// stores, and only the caller knows whether the reading is still wanted (a sign-out
+    /// may have happened while it was in flight).
+    struct Reading {
+        let snapshot: UsageSnapshot
+        let body: Data
+    }
 
     let account: AccessTokenProvider
     var session: URLSession = .shared
@@ -15,7 +20,7 @@ struct UsageClient {
         self.session = session
     }
 
-    func fetch(now: Date = Date()) async throws -> UsageSnapshot {
+    func fetch(now: Date = Date()) async throws -> Reading {
         let token = try await account.validAccessToken(now: now)
         do {
             return try await request(token: token, now: now)
@@ -31,11 +36,11 @@ struct UsageClient {
         }
     }
 
-    private func request(token: String, now: Date) async throws -> UsageSnapshot {
-        var request = URLRequest(url: usageURL)
+    private func request(token: String, now: Date) async throws -> Reading {
+        var request = URLRequest(url: AuthEndpoints.usageURL)
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue(betaHeader, forHTTPHeaderField: "anthropic-beta")
+        request.setValue(AuthEndpoints.betaHeader, forHTTPHeaderField: "anthropic-beta")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ClaudeMeter/1.0", forHTTPHeaderField: "User-Agent")
 
@@ -59,7 +64,8 @@ struct UsageClient {
             throw UsageError.http(http.statusCode)
         }
 
-        ResponseCache.write(data)
-        return try decoder.decode(data, fetchedAt: now)
+        // Decoded before anything is cached: a body that doesn't decode must not
+        // become the reading the next launch starts from.
+        return try Reading(snapshot: decoder.decode(data, fetchedAt: now), body: data)
     }
 }

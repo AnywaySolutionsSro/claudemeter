@@ -140,6 +140,7 @@ struct CostClient: Sendable {
             case 401: throw CostError.invalidAdminKey
             case 403: throw CostError.notAnOrganization
             case 429:
+                // Clamped where it is applied (`PollGate.backOff`), like every Retry-After.
                 let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
                     .flatMap { RetryAfter.seconds($0) }
                 throw CostError.rateLimited(retryAfter: retryAfter)

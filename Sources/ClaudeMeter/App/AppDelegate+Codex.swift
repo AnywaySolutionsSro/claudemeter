@@ -42,7 +42,7 @@ extension AppDelegate {
             .sink { [weak self] _ in
                 guard let self else { return }
                 if self.settings.codexNotificationsEnabled { self.notifications.requestAuthorization() }
-                self.updateLabel()
+                self.scheduleLabelUpdate()
             }
             .store(in: &cancellables)
         // A new reading, or a reset passing, changes Codex's half of the battery.
@@ -50,7 +50,7 @@ extension AppDelegate {
             .removeDuplicates()
             .dropFirst()
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.updateLabel() }
+            .sink { [weak self] _ in self?.scheduleLabelUpdate() }
             .store(in: &cancellables)
         installCodexLive()
     }
@@ -69,40 +69,13 @@ extension AppDelegate {
     }
 
     /// The Show Claude / Show Codex settings, resolved (never both hidden; Codex only
-    /// once it is present or signed in).
+    /// once it is present or signed in; Claude back while Codex isn't connected).
     var toolVisibility: ToolVisibility {
-        ToolVisibility(showClaude: settings.showClaude, showCodex: settings.showCodex,
-                       codexAvailable: sessionMonitor.codexPresent || chatGPTAuth.isSignedIn)
+        settings.toolVisibility(codexPresent: sessionMonitor.codexPresent, codexConnected: chatGPTAuth.isSignedIn)
     }
 
     /// The tools the menu-bar battery shows: connected and not hidden.
     func menuBarTools(claudeSignedIn: Bool) -> [AgentTool] {
         toolVisibility.limitTools(claudeSignedIn: claudeSignedIn, codexConnected: chatGPTAuth.isSignedIn)
-    }
-}
-
-extension AppDelegate {
-    /// One Claude usage event → its notification. Claude titles name the tool only
-    /// once Codex is present, so a Claude-only user sees the pre-Codex copy.
-    func handle(_ event: UsageEvent) {
-        // A hidden Claude raises no limit alerts (extra-usage spend is money, so it still does).
-        let claudeShown = toolVisibility.showsClaude
-        switch event {
-        case let .reset(window):
-            if settings.notificationsEnabled, claudeShown {
-                notifications.notifyRefill(window, tool: .claude, codexPresent: sessionMonitor.codexPresent)
-            }
-        case let .crossedThreshold(threshold, window, eta):
-            if settings.notificationsEnabled, claudeShown {
-                notifications.notifyThreshold(
-                    threshold, window: window, etaToReset: eta, tool: .claude,
-                    codexPresent: sessionMonitor.codexPresent,
-                )
-            }
-        case let .extraUsage(alert, usage):
-            if settings.extraUsageNotificationsEnabled {
-                notifications.notifyExtraUsage(alert, usage: usage)
-            }
-        }
     }
 }

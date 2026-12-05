@@ -74,6 +74,18 @@ struct MoneyTests {
         #expect(Money(minorUnits: Double.infinity, currency: "EUR", exponent: 2) == nil)
     }
 
+    /// A finite amount past `Int`'s range used to trap in `Int(_:)` — a crash loop,
+    /// since the cached body is decoded again at every launch. It is no reading.
+    @Test func rejectsAnAmountOutsideTheIntegerRange() {
+        #expect(Money(minorUnits: 1e19, currency: "EUR", exponent: 2) == nil)
+        #expect(Money(minorUnits: -1e19, currency: "EUR", exponent: 2) == nil)
+        #expect(Money(minorUnits: Double.greatestFiniteMagnitude, currency: "EUR", exponent: 2) == nil)
+    }
+
+    @Test func parsesAnOutOfRangeSpendAmountAsNoReading() {
+        #expect(Money.parse(["amount_minor": 1e30, "currency": "EUR", "exponent": 2]) == nil)
+    }
+
     // MARK: - Formatting
 
     @Test func formatsEurosToTheCent() {

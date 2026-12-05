@@ -157,6 +157,39 @@ struct AutoResumePlannerTests {
         #expect(p.window?.fired == ["s1"])
     }
 
+    // iTerm2 timed out: it may have typed `continue` and answered late. The session is
+    // released for a retry, but not before its transcript had time to show the
+    // `continue` (which makes it ineligible) — otherwise the next scan types it twice.
+    @Test func aTimedOutSessionIsHeldBeforeItIsRetried() {
+        var window = ResumeWindow(deadline: base.addingTimeInterval(windowSeconds), fired: ["s1"])
+        window.retry("s1", notBefore: base.addingTimeInterval(ResumeWindow.unconfirmedHoldSeconds))
+        #expect(window.fired.isEmpty)
+
+        let held = plan(now: base.addingTimeInterval(10), previous: 0, current: 0,
+                        window: window, armed: ["s1"],
+                        sessions: [session("s1", path: "/p1")],
+                        processes: [proc(10, cwd: "/p1")], tail: { _ in [self.cutoff] })
+        #expect(held.targets.isEmpty)
+        #expect(held.skipped.map(\.reason) == [.unconfirmedAttempt])
+
+        let retried = plan(now: base.addingTimeInterval(ResumeWindow.unconfirmedHoldSeconds), previous: 0,
+                           current: 0, window: held.window, armed: ["s1"],
+                           sessions: [session("s1", path: "/p1")],
+                           processes: [proc(10, cwd: "/p1")], tail: { _ in [self.cutoff] })
+        #expect(retried.targets.map(\.sessionID) == ["s1"])
+        #expect(retried.window?.heldUntil.isEmpty == true)
+    }
+
+    @Test func aPlainRetryIsNotHeld() {
+        var window = ResumeWindow(deadline: base.addingTimeInterval(windowSeconds), fired: ["s1"])
+        window.retry("s1")
+        let p = plan(now: base.addingTimeInterval(10), previous: 0, current: 0,
+                     window: window, armed: ["s1"],
+                     sessions: [session("s1", path: "/p1")],
+                     processes: [proc(10, cwd: "/p1")], tail: { _ in [self.cutoff] })
+        #expect(p.targets.map(\.sessionID) == ["s1"])
+    }
+
     @Test func expiredWindowClosesAndReportsUnfired() {
         let window = ResumeWindow(deadline: base, fired: [])
         let p = plan(now: base.addingTimeInterval(1), previous: 0, current: 0,

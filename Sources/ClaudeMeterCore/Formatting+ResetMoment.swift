@@ -48,12 +48,4 @@ public extension Formatting {
     ) -> String {
         "\(format(date, "d MMM", timeZone)) \(clockTime(date, style: style, timeZone: timeZone, locale: locale))"
     }
-
-    private static func format(_ date: Date, _ pattern: String, _ timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = pattern
-        return formatter.string(from: date)
-    }
 }

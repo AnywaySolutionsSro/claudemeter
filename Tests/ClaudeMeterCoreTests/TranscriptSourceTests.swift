@@ -100,7 +100,7 @@ struct TranscriptSourceTests {
 
         let source = TranscriptSource(cliRoot: cliRoot, desktopRoot: desktopRoot, fileManager: fm)
         let ref = try #require(source.discover().first)
-        #expect(source.lines(of: ref) == ["line1", "line2", "line3"])
+        #expect(TranscriptFileReader.lines(of: ref.url) == ["line1", "line2", "line3"])
     }
 
     @Test func chunkReadsOnlyCompleteLinesAndReportsEndOffset() throws {
@@ -157,7 +157,9 @@ struct TranscriptSourceTests {
 
         let source = TranscriptSource(cliRoot: cliRoot, desktopRoot: desktopRoot, fileManager: fm)
         let ref = try #require(source.discover().first)
-        #expect(source.lines(of: ref) == ["a", "", "b"])
+        #expect(TranscriptFileReader.lines(of: ref.url) == ["a", "", "b"])
+        // The incremental reader skips empty lines (nothing to fold) but consumes them.
+        #expect(source.chunk(of: ref, fromByteOffset: 0) == ReadChunk(lines: ["a", "b"], endOffset: 5))
     }
 
     /// Workflow-tool agents write one level deeper than plain subagents:

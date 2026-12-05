@@ -94,7 +94,7 @@ struct SessionRow: View {
 
     private var subtitle: String {
         // The model currently in use, not the alphabetically-last one ever seen.
-        let model = (session.lastModel ?? session.models.last).map(shortModel) ?? "—"
+        let model = (session.lastModel ?? session.models.last).map(Formatting.shortModel) ?? "—"
         // Codex Desktop (ChatGPT.app) sessions are monitored, never typed into.
         let note = session.origin == .codexDesktop ? " · desktop — not resumable" : ""
         return "\(model) · \(relativeActivity)\(note)"
@@ -111,10 +111,5 @@ struct SessionRow: View {
         let elapsed = now.timeIntervalSince(session.lastActivity)
         if elapsed < 0 { return "now" }
         return "\(Formatting.countdown(elapsed)) ago"
-    }
-
-    /// Trim the common `claude-` prefix for compact display, e.g. `opus-4-8`.
-    private func shortModel(_ model: String) -> String {
-        model.hasPrefix("claude-") ? String(model.dropFirst("claude-".count)) : model
     }
 }

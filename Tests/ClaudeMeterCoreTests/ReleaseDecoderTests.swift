@@ -69,7 +69,7 @@ final class ReleaseDecoderTests: XCTestCase {
 
     func testToleratesMissingOptionalFieldsAndUnknownShapes() throws {
         let minimal = try XCTUnwrap(decoder.decode(Data("""
-        { "tag_name": "v03.00.00", "html_url": "https://x/tag",
+        { "tag_name": "v03.00.00", "html_url": "https://github.com/o/r/releases/tag/v03.00.00",
           "assets": [ { "name": "ClaudeMeter.zip", "browser_download_url": "https://x/a.zip" } ] }
         """.utf8)))
         XCTAssertNil(minimal.notes)
@@ -82,6 +82,21 @@ final class ReleaseDecoderTests: XCTestCase {
         XCTAssertNil(decoder.decode(Data(#"{ "tag_name": "v01.00.00", "assets": "nope" }"#.utf8)))
     }
 
+    /// The release page is opened in the browser on a click, so it must be GitHub over
+    /// HTTPS — never whatever URL a tampered or odd response carries.
+    func testReleasePageMustBeGitHubOverHTTPS() {
+        XCTAssertNotNil(decoder.decode(json(pageURL: "https://github.com/o/r/releases/tag/v01.02.00")))
+        XCTAssertNotNil(decoder.decode(json(pageURL: "https://www.github.com/o/r/releases/tag/v01.02.00")))
+        XCTAssertNotNil(decoder.decode(json(pageURL: "https://GitHub.com/o/r")))
+        XCTAssertNil(decoder.decode(json(pageURL: "http://github.com/o/r/releases/tag/v01.02.00")))
+        XCTAssertNil(decoder.decode(json(pageURL: "https://evil.example/o/r")))
+        XCTAssertNil(decoder.decode(json(pageURL: "https://github.com.evil.example/o/r")))
+        XCTAssertNil(decoder.decode(json(pageURL: "https://evilgithub.com/o/r")))
+        XCTAssertNil(decoder.decode(json(pageURL: "file:///Applications/Calculator.app")))
+        XCTAssertNil(decoder.decode(json(pageURL: "javascript:alert(1)")))
+        XCTAssertNil(decoder.decode(json(pageURL: "https://user@evil.example@github.com/o/r")))
+    }
+
     // MARK: - Helpers
 
     private func json(
@@ -89,11 +104,12 @@ final class ReleaseDecoderTests: XCTestCase {
         draft: Bool = false,
         prerelease: Bool = false,
         assets: [(String, String)] = [("ClaudeMeter.zip", "https://x/ClaudeMeter.zip")],
+        pageURL: String = "https://github.com/AnywaySolutionsSro/claudemeter/releases/tag/v01.02.00",
     ) -> Data {
         let assetJSON = assets.map { #"{ "name": "\#($0.0)", "browser_download_url": "\#($0.1)" }"# }
             .joined(separator: ",")
         return Data("""
-        { "tag_name": "\(tag)", "html_url": "https://x/tag/\(tag)", "draft": \(draft),
+        { "tag_name": "\(tag)", "html_url": "\(pageURL)", "draft": \(draft),
           "prerelease": \(prerelease), "assets": [\(assetJSON)] }
         """.utf8)
     }

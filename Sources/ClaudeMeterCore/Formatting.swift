@@ -28,6 +28,12 @@ public enum Formatting {
         return "\(rate)%/hr"
     }
 
+    /// A model id without the common `claude-` prefix, for compact display:
+    /// `claude-opus-4-8` → `opus-4-8`. Other ids pass through.
+    public static func shortModel(_ model: String) -> String {
+        model.hasPrefix("claude-") ? String(model.dropFirst("claude-".count)) : model
+    }
+
     /// Compact human-readable token count: `999`, `1.5K`, `28K`, `1.3M`.
     public static func tokenCount(_ tokens: Int) -> String {
         let n = Double(tokens)
@@ -62,15 +68,7 @@ public enum Formatting {
     /// amount that would round to zero renders as `<$0.01` rather than `$0.00`, so real
     /// sub-cent spend is never displayed as no spend at all.
     public static func usd(_ amount: Decimal) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = "USD"
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.roundingMode = .halfUp
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
-
-        guard let text = formatter.string(from: amount as NSDecimalNumber) else {
+        guard let text = currency(amount, code: "USD", fractionDigits: 2) else {
             return noValue
         }
         guard amount != 0, roundsToZero(amount) else { return text }
@@ -86,14 +84,7 @@ public enum Formatting {
     /// `€75.09` wherever the app runs.
     public static func money(_ money: Money?) -> String {
         guard let money else { return noValue }
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = money.currency
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.roundingMode = .halfUp
-        formatter.minimumFractionDigits = money.exponent
-        formatter.maximumFractionDigits = money.exponent
-        return formatter.string(from: money.decimalValue as NSDecimalNumber) ?? noValue
+        return currency(money.decimalValue, code: money.currency, fractionDigits: money.exponent) ?? noValue
     }
 
     /// Labels a UTC cost bucket relative to `now`.
@@ -111,12 +102,8 @@ public enum Formatting {
         ).day
         if delta == 1 { return "Yesterday" }
         if delta == 0 { return "Today" }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = calendar.isDate(day, equalTo: now, toGranularity: .year)
-            ? "d MMM" : "d MMM yyyy"
-        return formatter.string(from: day)
+        let pattern = calendar.isDate(day, equalTo: now, toGranularity: .year) ? "d MMM" : "d MMM yyyy"
+        return format(day, pattern, calendar.timeZone)
     }
 
     private static func roundsToZero(_ amount: Decimal) -> Bool {

@@ -7,7 +7,6 @@ public enum ChatGPTIDToken {
         /// `https://api.openai.com/auth` → `chatgpt_account_id`.
         public let accountID: String?
         public let email: String?
-        public let planType: String?
         /// `exp`.
         public let expiresAt: Date?
     }
@@ -25,7 +24,6 @@ public enum ChatGPTIDToken {
         return Claims(
             accountID: LenientJSON.string(auth?["chatgpt_account_id"]),
             email: LenientJSON.string(payload["email"]) ?? LenientJSON.string(profile?["email"]),
-            planType: LenientJSON.string(auth?["chatgpt_plan_type"]),
             expiresAt: LenientJSON.double(payload["exp"]).map(Date.init(timeIntervalSince1970:)),
         )
     }

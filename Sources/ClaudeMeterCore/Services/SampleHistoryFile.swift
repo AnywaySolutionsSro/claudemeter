@@ -30,12 +30,18 @@ public struct SampleHistoryFile: Sendable {
         return (try? Self.decoder.decode([UsageSample].self, from: data)) ?? []
     }
 
-    public func save(_ samples: [UsageSample]) {
-        guard let url, let data = try? Self.encoder.encode(samples) else { return }
-        try? FileManager.default.createDirectory(
+    public enum SaveError: Error, Equatable { case noLocation }
+
+    /// Writes `samples` **atomically**: decoding is all-or-nothing, so a write cut short
+    /// (crash, full disk) would otherwise leave a truncated file that loads as an empty
+    /// history. Throws on failure so the caller can log it; the previous file stands.
+    public func save(_ samples: [UsageSample]) throws {
+        guard let url else { throw SaveError.noLocation }
+        let data = try Self.encoder.encode(samples)
+        try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
         )
-        try? data.write(to: url)
+        try data.write(to: url, options: .atomic)
     }
 
     public func remove() {

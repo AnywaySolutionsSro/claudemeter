@@ -2,11 +2,10 @@ import Foundation
 
 /// Persists a `SessionSnapshot` as JSON so the widget extension can read what the
 /// main app last computed. Encoding/decoding is pure and testable; callers supply
-/// the destination URL (the app writes to the shared App Group container).
+/// the destination URL — the app delivers into the widget's own sandbox container,
+/// since a sandboxed widget can't read what a non-sandboxed app writes into the
+/// App Group container (`SessionMonitor.widgetInboxURL`).
 public struct SnapshotStore: Sendable {
-    /// App Group identifier shared between the app and its widget extension.
-    public static let appGroupID = "group.com.jakubzak.claudemeter"
-
     public init() {}
 
     public func encode(_ snapshot: SessionSnapshot) throws -> Data {

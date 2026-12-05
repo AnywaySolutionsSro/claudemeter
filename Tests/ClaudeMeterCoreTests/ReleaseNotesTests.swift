@@ -22,7 +22,6 @@ final class ReleaseNotesTests: XCTestCase {
             "🎨 A friendlier update banner (#13)",
         ])
         XCTAssertEqual(notes.sections[1].items, ["🐛 The app comes back by itself after installing an update (#12)"])
-        XCTAssertEqual(notes.allItems.count, 3)
         XCTAssertFalse(notes.isEmpty)
     }
 

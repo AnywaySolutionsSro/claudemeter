@@ -23,10 +23,8 @@ public enum DisplayMode: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Map a persisted value to a mode. Nothing stored (a new user, or someone who never
-    /// picked one) or an unknown value gets the battery; an explicitly picked mode is kept,
-    /// including the legacy `"percentage"` key, which is Classic.
+    /// picked one) or an unknown value gets the battery; an explicitly picked mode is kept.
     public static func fromStored(_ raw: String?) -> DisplayMode {
-        if raw == "percentage" { return .classic }
-        return raw.flatMap(DisplayMode.init(rawValue:)) ?? .battery
+        raw.flatMap(DisplayMode.init(rawValue:)) ?? .battery
     }
 }

@@ -11,8 +11,6 @@ final class SleepInhibitor {
     private var holding = false
     private let log = Logger(subsystem: "com.jakubzak.claudemeter", category: "sleep")
 
-    var isHolding: Bool { holding }
-
     func update(active: Bool) {
         if active { acquire() } else { release() }
     }

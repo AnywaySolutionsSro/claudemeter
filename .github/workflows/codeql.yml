@@ -32,11 +32,25 @@ jobs:
           sudo xcode-select -s "$xcode"
 
       # Before codeql init: init injects its build tracer (DYLD_INSERT_LIBRARIES)
-      # into every later step, and Homebrew misreads that as running under
-      # Rosetta and refuses to install ("Cannot install under Rosetta 2 in ARM
-      # default prefix").
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      # into every later step (it once made a Homebrew install of XcodeGen refuse
+      # to run, "Cannot install under Rosetta 2").
+      - name: Install XcodeGen (pinned, checksum-verified)
+        env:
+          XCODEGEN_VERSION: 2.49.0
+          # GitHub's published digest of the release's xcodegen.zip. Bump together,
+          # and keep ci.yml, release.yml and codeql.yml in step.
+          XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/xcodegen-$XCODEGEN_VERSION"
+          mkdir -p "$dest"
+          curl -fsSL -o "$dest/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          echo "${XCODEGEN_SHA256}  $dest/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$dest/xcodegen.zip" -d "$dest"
+          # Runs in place: the binary finds its presets in ../share/xcodegen.
+          "$dest/xcodegen/bin/xcodegen" --version
+          echo "$dest/xcodegen/bin" >> "$GITHUB_PATH"
 
       - uses: github/codeql-action/init@6f5948dfacef28e207b48d0905cf90c03365536d # v3.37.9
         with:

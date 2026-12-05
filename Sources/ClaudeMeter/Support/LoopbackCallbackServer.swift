@@ -19,6 +19,9 @@ final class LoopbackCallbackServer: @unchecked Sendable {
     private var bufferedResult: [String: String]?
     private var didResumePort = false
     private var didDeliver = false
+    /// Set by `stop()`; a `start` or `waitForCallback` that arrives afterwards fails at
+    /// once instead of waiting on a socket that will never be opened.
+    private var isStopped = false
     private var timeout: DispatchWorkItem?
 
     /// The `state` this login sent to the authorization server; set before the browser
@@ -45,7 +48,11 @@ final class LoopbackCallbackServer: @unchecked Sendable {
     /// holds fails with `EADDRINUSE` instead of being shared).
     func start(port: UInt16? = nil) async throws -> UInt16 {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [self] in
+                guard !isStopped else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 do {
                     let parameters = NWParameters.tcp
                     self.isFixedPort = port != nil
@@ -72,10 +79,14 @@ final class LoopbackCallbackServer: @unchecked Sendable {
     func waitForCallback(timeout: TimeInterval = LoopbackCallbackServer.defaultTimeout) async throws
         -> [String: String] {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [self] in
                 if let buffered = self.bufferedResult {
                     self.bufferedResult = nil
                     continuation.resume(returning: buffered)
+                    return
+                }
+                guard !isStopped else {
+                    continuation.resume(throwing: CancellationError())
                     return
                 }
                 self.callbackContinuation = continuation
@@ -90,12 +101,20 @@ final class LoopbackCallbackServer: @unchecked Sendable {
         queue.async { self.finish(throwing: CancellationError()) }
     }
 
-    /// Close the socket and fail a pending wait. Queue-confined.
+    /// Close the socket and fail whatever still waits — `start` too: a listener
+    /// cancelled before `.ready` reports `.cancelled`, never `.ready`, so without this a
+    /// `stop()` during start-up would leave `start` suspended forever. Queue-confined.
     private func finish(throwing error: Error) {
+        isStopped = true
         timeout?.cancel()
         timeout = nil
         listener?.cancel()
         listener = nil
+        if !didResumePort, let continuation = portContinuation {
+            didResumePort = true
+            portContinuation = nil
+            continuation.resume(throwing: error)
+        }
         if let continuation = callbackContinuation {
             callbackContinuation = nil
             continuation.resume(throwing: error)
@@ -116,6 +135,8 @@ final class LoopbackCallbackServer: @unchecked Sendable {
             failBeforeReady(error, listener: listener)
         case let .failed(error):
             failBeforeReady(error, listener: listener)
+        case .cancelled:
+            failBeforeReady(CancellationError(), listener: listener)
         default:
             break
         }

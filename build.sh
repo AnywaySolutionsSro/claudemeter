@@ -140,7 +140,8 @@ build_spm() {
 # because each bundle needs its OWN entitlements: the hardened runtime silently
 # denies Apple Events (auto-resume -> iTerm2) without
 # com.apple.security.automation.apple-events on the app, and the widget carries
-# only the app-group entitlement.
+# only the app-sandbox entitlement (no App Group: nothing is shared through one —
+# the app writes into the widget's own container).
 sign_developer_id() {
 	if [ -z "${CODESIGN_ID:-}" ]; then
 		echo "ERROR: CODESIGN_ID is not set (see header of this script)." >&2

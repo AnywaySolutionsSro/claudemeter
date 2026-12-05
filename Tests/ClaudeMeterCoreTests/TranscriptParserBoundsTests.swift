@@ -11,7 +11,7 @@ struct TranscriptParserBoundsTests {
 
     @Test func absurdTokenCountsAreClampedNotTrapped() throws {
         let line = #"{"type":"assistant","message":{"usage":{"input_tokens":9223372036854775807,"output_tokens":1}}}"#
-        let r = try #require(parser.parseLine(line))
+        let r = try #require(parser.record(fromLine: Data(line.utf8)))
         #expect(r.tokens.input == TranscriptParser.maxTokenField)
         #expect(r.tokens.output == 1)
         _ = r.tokens.total // must not trap
@@ -20,7 +20,7 @@ struct TranscriptParserBoundsTests {
 
     @Test func negativeTokenCountsBecomeZero() throws {
         let line = #"{"type":"assistant","message":{"usage":{"input_tokens":-5,"output_tokens":3}}}"#
-        let r = try #require(parser.parseLine(line))
+        let r = try #require(parser.record(fromLine: Data(line.utf8)))
         #expect(r.tokens == TokenBreakdown(input: 0, output: 3))
     }
 }

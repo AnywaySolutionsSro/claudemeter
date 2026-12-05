@@ -9,13 +9,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let account = AccountStore()
     let settings = Settings()
     let notifications = NotificationManager()
-    /// Codex's limit alerts (Claude's flow through `UsageStore.onEvents`).
+    /// Claude's and Codex's limit alerts (`AppDelegate+Alerts`).
     lazy var limitAlerts = LimitAlertTracker(
         settings: settings, notifications: notifications,
         codexPresent: { [weak self] in self?.sessionMonitor.codexPresent ?? false },
     )
-    private let hotKey = HotKey()
-    private lazy var store = UsageStore(client: UsageClient(account: account))
+    let hotKey = HotKey()
+    private(set) lazy var store = UsageStore(client: UsageClient(account: account))
     private lazy var auth = AuthModel(account: account)
     /// Claude's sign-in, for the extensions in other files (`auth` stays private).
     var authSignedIn: Bool { auth.isSignedIn }
@@ -52,12 +52,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         notify: { [weak self] message in self?.notifications.notify("ClaudeMeter", message) },
     )
 
-    private var statusItem: NSStatusItem!
-    private let popover = NSPopover()
+    private(set) var statusItem: NSStatusItem!
+    let popover = NSPopover()
     private var labelTimer: Timer?
     private var outsideClickMonitor: Any?
     /// A status-item length that arrived while the popover was open; applied when it closes.
-    private var pendingSlotLength: CGFloat?
+    var pendingSlotLength: CGFloat?
+    /// What the menu bar last drew (`AppDelegate+Label`); an unchanged key skips the redraw.
+    var lastRenderKey: MenuBarRenderKey?
+    /// A redraw is already queued for the next run-loop turn.
+    var labelUpdateScheduled = false
+    var appearanceObservation: NSKeyValueObservation?
     var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_: Notification) {
@@ -85,21 +90,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         auth.onSignedOut = { [weak self] in
             self?.store.clear()
             self?.autoResume.resetBaseline()
+            self?.limitAlerts.resetBaseline(tool: .claude)
             self?.updateLabel()
         }
-        store.onEvents = { [weak self] in self?.handle($0) }
+        installClaudeAlerts(store)
         store.onAuthExpired = { [weak self] in self?.auth.sessionExpired() }
 
-        // Redraw the bar on usage/auth/settings changes (e.g. async refresh, mode switch).
-        for publisher in [store.objectWillChange, auth.objectWillChange, settings.objectWillChange,
-                          chatGPTAuth.objectWillChange] {
-            publisher.receive(on: RunLoop.main)
-                .sink { [weak self] in self?.updateLabel() }
-                .store(in: &cancellables)
-        }
+        installLabelRedraws(auth: auth)
 
-        hotKey.onActivate = { [weak self] in self?.togglePopover() }
-        hotKey.register()
+        installHotKey()
 
         if auth.isSignedIn { store.start() }
 
@@ -136,8 +135,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.notifications.notify("ClaudeMeter", "Disarmed \(label) — session no longer running.")
                 Task { await self.sessionMonitor.refresh() }
             }
-            // Keep the Mac awake while anything is armed.
-            self.sleepInhibitor.update(active: !self.armedSessions.armed.isEmpty)
+            // Keep the Mac awake while anything is armed and auto-resume is on.
+            self.sleepInhibitor.update(active: self.wantsAwake)
             // Drive auto-resume: Claude and Codex plan independently; a hidden tool's is off.
             self.autoResume.handleScan(claudeUsage: self.store.snapshotForRefillDetection, inputs: inputs,
                                        tools: AgentTool.allCases.filter(self.toolVisibility.shows))
@@ -149,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] in
                 guard let self else { return }
-                self.sleepInhibitor.update(active: !self.armedSessions.armed.isEmpty)
+                self.sleepInhibitor.update(active: self.wantsAwake)
                 self.requestITermAuthorizationIfNeeded()
                 if !self.armedSessions.armed.isEmpty { self.notifications.requestAuthorization() }
                 Task { await self.sessionMonitor.refresh() }
@@ -169,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         installUpdater()
 
         updateLabel()
-        DispatchQueue.main.async { [weak self] in self?.updateLabel() }
+        scheduleLabelUpdate()
 
         installSystemObservers()
     }
@@ -220,6 +219,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updates.start()
     }
 
+    /// The sleep assertion is for auto-resume: held only while it is switched on and
+    /// something is armed.
+    private var wantsAwake: Bool {
+        settings.autoResumeEnabled && !armedSessions.armed.isEmpty
+    }
+
     /// One-time proactive Automation authorization (the TCC consent prompt),
     /// surfaced when the user first ARMS a session — the moment the feature is
     /// actually enabled, with iTerm2 guaranteed running. (Enabling the master
@@ -244,20 +249,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Every window reports only its highest crossing, but two windows can cross in the
-    /// same poll, and the Shortcut must still run once. A model window doesn't run it:
-    /// other models keep working, so the account isn't running low.
-    private func handle(_ events: [UsageEvent]) {
-        events.forEach(handle)
-        let runningLow = events.contains { event in
-            if case let .crossedThreshold(threshold, window, _) = event {
-                return threshold >= 90 && window.kind != .model
-            }
-            return false
-        }
-        if runningLow { ShortcutRunner.run(settings.lowUsageShortcut) }
-    }
-
     /// "Install on next restart": the swap happens here, on the way out (Quit, logout,
     /// shutdown). It is a rename plus a LaunchServices refresh — well under a second.
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
@@ -278,52 +269,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         Task { await store.refresh(); updateLabel() }
     }
 
-    @objc private func handleThemeChange() { updateLabel() }
-
-    func updateLabel() {
-        guard let button = statusItem.button else { return }
-        let mode = settings.displayMode
-        let scale = settings.textScale
-        let signedIn = auth.isSignedIn
-        let snapshot = store.snapshot
-        let burn = store.burnEstimate
-        let error = store.errorMessage
-        let now = Date()
-
-        // Only connected, shown tools: both = the split battery, one = that tool's own
-        // battery, none = the "Sign in" pill.
-        let tools = menuBarTools(claudeSignedIn: signedIn)
-        let codexShown = tools.contains(.codex)
-
-        var image = NSImage()
-        button.effectiveAppearance.performAsCurrentDrawingAppearance {
-            let codexLeft = sessionMonitor.codexLimits?.primary?.percentRemaining
-            if tools == [.claude, .codex] {
-                // One item for both tools: the two-tool battery, whatever the mode.
-                image = MenuBarLabel.dualBattery(
-                    claudeLeft: snapshot?.primary?.percentRemaining, codexLeft: codexLeft, scale: scale,
-                )
-            } else if tools == [.codex] {
-                // Codex alone: its own green battery, whatever the mode.
-                image = MenuBarLabel.battery(left: codexLeft, tool: .codex, scale: scale)
-            } else {
-                image = MenuBarLabel.image(
-                    mode: mode, signedIn: tools == [.claude], snapshot: snapshot, burn: burn,
-                    errorMessage: error, now: now, scale: scale,
-                )
-            }
-        }
-        button.image = image
-        button.imagePosition = .imageOnly
-        button.title = ""
-        // Classic modes keep a fixed slot per mode and scale; the battery's slot follows its
-        // image, which follows the figures.
-        applySlotLength(for: image, mode: mode, codexShown: codexShown, scale: scale)
-    }
+    /// The appearance may only settle on the next turn; the render key skips a no-op.
+    @objc private func handleThemeChange() { scheduleLabelUpdate() }
 
     // MARK: - Popover
 
-    @objc private func togglePopover() {
+    @objc func togglePopover() {
         if popover.isShown { closePopover() } else { openPopover() }
     }
 
@@ -337,8 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let content = MenuContentView(
             onOpenSessions: { [weak self] in self?.openSessions() },
             onOpenSettings: { [weak self] in self?.openSettings() },
-            onRemindCodex: { [weak self] window in
-                self?.limitAlerts.scheduleResetReminder(tool: .codex, window: window)
+            onRemind: { [weak self] tool, window in
+                self?.limitAlerts.scheduleResetReminder(tool: tool, window: window)
             },
         )
         .environmentObject(sessionMonitor)
@@ -401,24 +352,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             pendingSlotLength = nil
             statusItem.length = length
         }
-    }
-}
-
-// MARK: - Slot width
-
-private extension AppDelegate {
-    /// Resizing the item while the popover is open shifts the button under it, so a new
-    /// length waits for `popoverDidClose`; an unchanged one is skipped.
-    private func applySlotLength(for image: NSImage, mode: DisplayMode, codexShown: Bool, scale: TextScale) {
-        let length = MenuBarLabel.followsFigures(mode: mode, codexShown: codexShown)
-            ? MenuBarLabel.batterySlotWidth(imageWidth: image.size.width)
-            : MenuBarLabel.slotWidth(mode: mode, codexShown: codexShown, for: scale)
-        guard popover.isShown else {
-            pendingSlotLength = nil
-            if statusItem.length != length { statusItem.length = length }
-            return
-        }
-        pendingSlotLength = length
     }
 }
 

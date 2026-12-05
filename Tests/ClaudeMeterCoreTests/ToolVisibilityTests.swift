@@ -3,8 +3,9 @@ import Foundation
 import Testing
 
 struct ToolVisibilityTests {
-    private func vis(_ claude: Bool, _ codex: Bool, available: Bool = true) -> ToolVisibility {
-        ToolVisibility(showClaude: claude, showCodex: codex, codexAvailable: available)
+    private func vis(_ claude: Bool, _ codex: Bool, available: Bool = true,
+                     connected: Bool = true) -> ToolVisibility {
+        ToolVisibility(showClaude: claude, showCodex: codex, codexAvailable: available, codexConnected: connected)
     }
 
     // MARK: Resolving the toggles
@@ -37,6 +38,17 @@ struct ToolVisibilityTests {
         #expect(gone.hiddenTools == [.codex])
     }
 
+    /// Claude hidden while ChatGPT was connected, then signed out of ChatGPT: Codex has no
+    /// limits to show, so a hidden Claude would leave only a "Sign in" pill and silence
+    /// Claude's alerts and auto-resume. It comes back until Codex is connected again.
+    @Test func codexDisconnectedBringsClaudeBack() {
+        let signedOut = vis(false, true, connected: false)
+        #expect(signedOut.showsClaude)
+        #expect(signedOut.showsCodex)
+        #expect(signedOut.hiddenTools.isEmpty)
+        #expect(!vis(false, true, connected: true).showsClaude)
+    }
+
     @Test func theLastRemainingToggleCannotBeSwitchedOff() {
         #expect(ToolVisibility.canHide(.claude, showClaude: true, showCodex: true, codexConnected: true))
         #expect(ToolVisibility.canHide(.codex, showClaude: true, showCodex: true, codexConnected: true))
@@ -61,11 +73,11 @@ struct ToolVisibilityTests {
         (true, true, false, true, [.codex]),
         (true, true, true, false, [.claude]),
         (false, true, true, false, []),
-        (true, false, false, true, []),
+        (true, false, false, true, [.claude]),
         (true, true, false, false, [.claude]),
     ])
     func limitTools(claudeIn: Bool, codexIn: Bool, showClaude: Bool, showCodex: Bool, expected: [AgentTool]) {
-        let visibility = vis(showClaude, showCodex)
+        let visibility = vis(showClaude, showCodex, connected: codexIn)
         #expect(visibility.limitTools(claudeSignedIn: claudeIn, codexConnected: codexIn) == expected)
     }
 
@@ -105,12 +117,20 @@ struct ToolVisibilityTests {
     }
 
     @Test func hiddenToolLeavesTheDropdown() {
-        let noClaude = DropdownPlan.make(visibility: vis(false, true), claudeSignedIn: true, codexConnected: false)
-        #expect(noClaude.sections == [.connectCodex])
+        let noClaude = DropdownPlan.make(visibility: vis(false, true), claudeSignedIn: true, codexConnected: true)
+        #expect(noClaude.sections == [.codexUsage])
         #expect(!noClaude.showsToolHeaders)
         #expect(!noClaude.showsRefresh)
         let noCodex = DropdownPlan.make(visibility: vis(true, false), claudeSignedIn: true, codexConnected: true)
         #expect(noCodex.sections == [.claudeUsage])
+    }
+
+    /// A hidden Claude whose Codex is signed out returns to the dropdown with its usage.
+    @Test func hiddenClaudeReturnsWhenCodexSignsOut() {
+        let plan = DropdownPlan.make(visibility: vis(false, true, connected: false),
+                                     claudeSignedIn: true, codexConnected: false)
+        #expect(plan.sections == [.claudeUsage, .connectCodex])
+        #expect(plan.showsRefresh)
     }
 
     // MARK: Widget

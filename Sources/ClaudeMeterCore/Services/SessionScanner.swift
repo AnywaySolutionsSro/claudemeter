@@ -1,22 +1,26 @@
 import Foundation
 
 /// The product of one scan: every session (sorted by total tokens, descending),
-/// the compact snapshot for the widget, the live processes found by the probe,
-/// and which sessions may be armed (running + unique process + drivable
-/// terminal) — all computed off the main actor so the app layer never probes
-/// the pid table or walks parent chains again.
+/// the live processes found by the probe, which sessions may be armed (running +
+/// unique process + drivable terminal), each running session's terminal and each
+/// session's transcript — all computed off the main actor so the app layer never
+/// probes the pid table, walks parent chains or searches the disk again.
 public struct ScanResult: Sendable, Equatable {
     public let sessions: [SessionUsage]
-    public let snapshot: SessionSnapshot
     public let processes: [LiveProcess]
     public let armableSessionIDs: [String]
+    /// Owning terminal per running session with a unique live process.
+    public let terminalKinds: [String: TerminalKind]
+    /// Session id → its own (parent) transcript, for reading its tail.
+    public let transcriptURLs: [String: URL]
 
-    public init(sessions: [SessionUsage], snapshot: SessionSnapshot,
-                processes: [LiveProcess] = [], armableSessionIDs: [String] = []) {
+    public init(sessions: [SessionUsage], processes: [LiveProcess] = [], armableSessionIDs: [String] = [],
+                terminalKinds: [String: TerminalKind] = [:], transcriptURLs: [String: URL] = [:]) {
         self.sessions = sessions
-        self.snapshot = snapshot
         self.processes = processes
         self.armableSessionIDs = armableSessionIDs
+        self.terminalKinds = terminalKinds
+        self.transcriptURLs = transcriptURLs
     }
 }
 
@@ -27,10 +31,10 @@ public struct ScanResult: Sendable, Equatable {
 /// An `actor` because it owns the mutable per-file cache; all dependencies are
 /// injected so it is fully testable with fakes.
 public actor SessionScanner {
-    private struct CacheEntry {
-        let modifiedAt: Date
-        /// Resume point: first byte after the last consumed newline.
-        let byteOffset: Int64
+    /// A session's parent + subagent accumulators merged, valid while the
+    /// versions of the entries it was merged from are unchanged.
+    private struct MergedEntry {
+        let versions: [Int]
         let accumulator: SessionAccumulator
     }
 
@@ -39,14 +43,19 @@ public actor SessionScanner {
     private let desktopDetector: DesktopAppDetecting
     private let parser: TranscriptParser
     private let resolver: RunningResolver
-    private let snapshotLimit: Int
     private let burnWindow: TimeInterval
     private let canonicalize: @Sendable (String) -> String
     private let executablePathForPID: @Sendable (Int32) -> String?
     private let parentPIDForPID: @Sendable (Int32) -> Int32
     private let terminalDetector = TerminalDetector()
-    /// Keyed by file path (session ids could collide across scan roots).
-    private var cache: [String: CacheEntry] = [:]
+    private var files = IncrementalFileCache<SessionAccumulator>()
+    /// Keyed by the parent transcript's path.
+    private var mergedByParent: [String: MergedEntry] = [:]
+    /// Diagnostic only: how many merges the last scan had to compute (cache misses).
+    /// Nothing in the app reads it; it is the one observable proof that a warm scan
+    /// does no merge work (`SessionMergeTests`), which the results alone can't show —
+    /// a cache hit and a re-merge produce identical sessions. Costs one `Int`.
+    private(set) var lastScanMergeCount = 0
 
     public init(
         discoverer: TranscriptDiscovering,
@@ -54,7 +63,6 @@ public actor SessionScanner {
         desktopDetector: DesktopAppDetecting,
         parser: TranscriptParser = TranscriptParser(),
         resolver: RunningResolver = RunningResolver(),
-        snapshotLimit: Int = 5,
         burnWindow: TimeInterval = 300,
         canonicalize: @escaping @Sendable (String) -> String = SessionScanner.realPath,
         executablePathForPID: @escaping @Sendable (Int32) -> String? = { LibprocProcessProbe.executablePathForPID($0) },
@@ -65,7 +73,6 @@ public actor SessionScanner {
         self.desktopDetector = desktopDetector
         self.parser = parser
         self.resolver = resolver
-        self.snapshotLimit = snapshotLimit
         self.burnWindow = burnWindow
         self.canonicalize = canonicalize
         self.executablePathForPID = executablePathForPID
@@ -83,100 +90,86 @@ public actor SessionScanner {
 
     public func scan(now: Date) -> ScanResult {
         let refs = discoverer.discover()
-        var nextCache: [String: CacheEntry] = [:]
-        var parents: [(ref: TranscriptRef, accumulator: SessionAccumulator)] = []
-        var subagentsByParent: [String: SessionAccumulator] = [:]
+        let (discoverer, burnWindow, parser) = (discoverer, burnWindow, parser)
+        let folded = files.update(
+            refs: refs,
+            read: { discoverer.readLines(of: $0, fromByteOffset: $1, $2) },
+            fresh: { SessionAccumulator(burnWindow: burnWindow) },
+            fold: { accumulator, line in
+                if let record = parser.record(fromLine: line) { accumulator.fold(record) }
+            },
+        )
+        let usages = sessionUsages(folded: folded, now: now)
 
-        for ref in refs {
-            let key = ref.url.path
-            let entry: CacheEntry? = if let cached = cache[key], cached.modifiedAt == ref.modifiedAt {
-                cached // unchanged file: not even opened
-            } else {
-                refreshedEntry(for: ref, cached: cache[key])
-            }
-            guard let entry else { continue }
-            nextCache[key] = entry
-            if let parentID = ref.parentID {
-                let merged = subagentsByParent[parentID].map { $0.merged(with: entry.accumulator) }
-                subagentsByParent[parentID] = merged ?? entry.accumulator
-            } else {
-                parents.append((ref, entry.accumulator))
-            }
-        }
-        cache = nextCache
+        let processes = processProbe.liveClaudeProcesses()
+        let resolved = resolver.resolve(
+            sessions: usages, tool: .claude,
+            liveCwdCounts: LibprocProcessProbe.tally(processes: processes),
+            desktopAppRunning: desktopDetector.isClaudeDesktopRunning(),
+            activityAt: Self.activityAt(refs), now: now,
+        )
+        let kinds = SessionTerminals.kinds(sessions: resolved, processes: processes, detect: detectTerminal)
+        let parentURLs = folded.filter { $0.ref.parentID == nil }.map { ($0.ref.id, $0.ref.url) }
+        return ScanResult(
+            sessions: resolved.sorted { $0.totalTokens > $1.totalTokens },
+            processes: processes,
+            armableSessionIDs: SessionTerminals.armableIDs(sessions: resolved, kinds: kinds),
+            terminalKinds: kinds,
+            transcriptURLs: Dictionary(parentURLs, uniquingKeysWith: { first, _ in first }),
+        )
+    }
 
-        // Session activity signal for liveness = the transcript file's mtime
-        // (moves on user messages too, unlike the last assistant record), taking
-        // the newest of the parent file and its subagent files.
+    private func detectTerminal(_ pid: Int32) -> TerminalKind {
+        terminalDetector.detect(startPID: pid, executablePathForPID: executablePathForPID,
+                                parentPIDForPID: parentPIDForPID)
+    }
+
+    /// Session activity signal for liveness = the transcript file's mtime (moves on
+    /// user messages too, unlike the last assistant record), taking the newest of
+    /// the parent file and its subagent files.
+    private static func activityAt(_ refs: [TranscriptRef]) -> [String: Date] {
         var activityAt: [String: Date] = [:]
         for ref in refs {
             let sessionID = ref.parentID ?? ref.id
             activityAt[sessionID] = max(activityAt[sessionID] ?? .distantPast, ref.modifiedAt)
         }
+        return activityAt
+    }
 
-        // Usage is re-snapshot each scan so the burn rate decays with `now` even
-        // for files that haven't changed. Subagent usage folds into its parent
-        // session (the parent transcript's cwd wins for process matching).
-        // projectPath "" => derive the real cwd from the records, then
-        // canonicalize it to kernel truth so it matches the probe's cwds.
+    /// Usage is re-snapshot each scan so the burn rate decays with `now` even for
+    /// files that haven't changed. Subagent usage folds into its parent session
+    /// (the parent transcript's cwd wins for process matching); the merge is cached
+    /// per parent and recomputed only when one of its files changed. projectPath ""
+    /// => derive the real cwd from the records, then canonicalize it to kernel
+    /// truth so it matches the probe's cwds.
+    private func sessionUsages(
+        folded: [(ref: TranscriptRef, entry: IncrementalFileCache<SessionAccumulator>.Entry)],
+        now: Date,
+    ) -> [SessionUsage] {
+        var subagentsByParent: [String: [IncrementalFileCache<SessionAccumulator>.Entry]] = [:]
+        for (ref, entry) in folded {
+            if let parentID = ref.parentID { subagentsByParent[parentID, default: []].append(entry) }
+        }
+        var nextMerged: [String: MergedEntry] = [:]
+        var merges = 0
         var usages: [SessionUsage] = []
-        for (ref, accumulator) in parents {
-            let merged = subagentsByParent[ref.id].map { accumulator.merged(with: $0) } ?? accumulator
-            if let usage = merged.usage(
-                id: ref.id, projectPath: "", origin: ref.origin, title: ref.title, now: now,
-            ) {
+        for (ref, entry) in folded where ref.parentID == nil {
+            let subagents = subagentsByParent[ref.id] ?? []
+            let versions = [entry.version] + subagents.map(\.version)
+            let merged: SessionAccumulator
+            if let cached = mergedByParent[ref.url.path], cached.versions == versions {
+                merged = cached.accumulator
+            } else {
+                merged = entry.state.merged(with: subagents.map(\.state))
+                merges += subagents.isEmpty ? 0 : 1
+            }
+            nextMerged[ref.url.path] = MergedEntry(versions: versions, accumulator: merged)
+            if let usage = merged.usage(id: ref.id, projectPath: "", origin: ref.origin, title: ref.title, now: now) {
                 usages.append(usage.withProjectPath(canonicalize(usage.projectPath)))
             }
         }
-
-        let processes = processProbe.liveClaudeProcesses()
-        let liveCounts = LibprocProcessProbe.tally(processes: processes)
-        let desktopRunning = desktopDetector.isClaudeDesktopRunning()
-        let resolved = resolver.resolve(
-            sessions: usages, tool: .claude, liveCwdCounts: liveCounts, desktopAppRunning: desktopRunning,
-            activityAt: activityAt, now: now,
-        )
-        let sorted = resolved.sorted { $0.totalTokens > $1.totalTokens }
-        // The published snapshot feeds the widget, which shows only active sessions.
-        let snapshot = SessionSnapshot.make(from: resolved, now: now, limit: snapshotLimit, runningOnly: true)
-        return ScanResult(sessions: sorted, snapshot: snapshot,
-                          processes: processes,
-                          armableSessionIDs: armableIDs(sessions: resolved, processes: processes))
-    }
-
-    /// Sessions that may be armed for auto-resume: running, mapped to exactly one
-    /// live process by cwd, whose owning terminal is drivable (iTerm2).
-    private func armableIDs(sessions: [SessionUsage], processes: [LiveProcess]) -> [String] {
-        let byCwd = Dictionary(grouping: processes, by: { $0.cwd })
-        return sessions.compactMap { session in
-            guard session.running == .running,
-                  let matches = byCwd[session.projectPath], matches.count == 1
-            else { return nil }
-            let kind = terminalDetector.detect(startPID: matches[0].pid,
-                                               executablePathForPID: executablePathForPID,
-                                               parentPIDForPID: parentPIDForPID)
-            return kind.isDrivable ? session.id : nil
-        }
-    }
-
-    /// Fold a changed file's new lines into its accumulator, resuming from the
-    /// cached byte offset. A failed resume (offset past EOF — the file was
-    /// truncated or rewritten) restarts from byte 0 with a fresh accumulator. If
-    /// the file can't be read at all this scan, the cached entry is kept as is:
-    /// the session stays visible and the next scan resumes from the same offset
-    /// instead of re-parsing the whole file.
-    private func refreshedEntry(for ref: TranscriptRef, cached: CacheEntry?) -> CacheEntry? {
-        var accumulator = cached?.accumulator ?? SessionAccumulator(burnWindow: burnWindow)
-        let resumeOffset = cached?.byteOffset ?? 0
-        var chunk = discoverer.chunk(of: ref, fromByteOffset: resumeOffset)
-        if chunk == nil, resumeOffset > 0 {
-            accumulator = SessionAccumulator(burnWindow: burnWindow)
-            chunk = discoverer.chunk(of: ref, fromByteOffset: 0)
-        }
-        guard let chunk else { return cached } // unreadable this scan; retry next scan
-        for record in parser.parse(chunk.lines).records {
-            accumulator.fold(record)
-        }
-        return CacheEntry(modifiedAt: ref.modifiedAt, byteOffset: chunk.endOffset, accumulator: accumulator)
+        mergedByParent = nextMerged
+        lastScanMergeCount = merges
+        return usages
     }
 }

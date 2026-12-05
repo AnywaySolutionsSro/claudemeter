@@ -17,18 +17,6 @@ struct ProcessProbeTests {
         #expect(LibprocProcessProbe.tally(processes: []).isEmpty)
     }
 
-    // MARK: defaulted liveClaudeCwdCounts() derives from liveClaudeProcesses()
-
-    @Test func defaultCwdCountsDerivesFromProcesses() {
-        struct Fake: ProcessProbing {
-            func liveClaudeProcesses() -> [LiveProcess] {
-                [LiveProcess(pid: 1, cwd: "/x", tty: "/dev/ttys001", ppid: 9),
-                 LiveProcess(pid: 2, cwd: "/x", tty: "/dev/ttys002", ppid: 9)]
-            }
-        }
-        #expect(Fake().liveClaudeCwdCounts() == ["/x": 2])
-    }
-
     // MARK: isClaudeCodeExecutable — unchanged
 
     @Test func recognisesClaudeCodeExecutablePaths() {
@@ -106,7 +94,7 @@ struct ProcessProbeTests {
     @Test func liveCountsAreAlwaysPositive() {
         // Smoke test: the environment may have zero `claude` processes, so we
         // do NOT assert non-emptiness — only that every reported count is >= 1.
-        let counts = LibprocProcessProbe().liveClaudeCwdCounts()
+        let counts = LibprocProcessProbe.tally(processes: LibprocProcessProbe().liveClaudeProcesses())
         for (_, count) in counts {
             #expect(count >= 1)
         }

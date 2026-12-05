@@ -18,40 +18,42 @@ public struct TranscriptRef: Sendable, Equatable, Identifiable {
     /// For a subagent transcript (`…/<sessionId>/subagents/agent-*.jsonl`), the
     /// parent session id its usage belongs to; `nil` for top-level transcripts.
     public let parentID: String?
+    /// The file's identity (inode). A transcript replaced by another file — even
+    /// one as large or larger, which a past-EOF check can't see — has a new one,
+    /// so the scanner restarts it from byte 0 instead of resuming mid-content.
+    /// `nil` when unknown (both sides `nil` compare equal).
+    public let fileID: UInt64?
 
     public init(id: String, url: URL, origin: SessionOrigin, title: String?, modifiedAt: Date,
-                parentID: String? = nil) {
+                parentID: String? = nil, fileID: UInt64? = nil) {
         self.id = id
         self.url = url
         self.origin = origin
         self.title = title
         self.modifiedAt = modifiedAt
         self.parentID = parentID
+        self.fileID = fileID
+    }
+
+    /// Resource keys discovery prefetches so `modifiedAt` and `fileID` cost no extra stat.
+    static let resourceKeys: [URLResourceKey] = [.contentModificationDateKey, .fileIdentifierKey]
+
+    /// `(modifiedAt, fileID)` of `url`; the epoch and `nil` when unreadable.
+    static func stamp(of url: URL) -> (modifiedAt: Date, fileID: UInt64?) {
+        let values = try? url.resourceValues(forKeys: Set(resourceKeys))
+        return (values?.contentModificationDate ?? Date(timeIntervalSince1970: 0), values?.fileIdentifier)
     }
 }
 
-/// Complete lines read from a transcript starting at a byte offset, plus the
-/// offset of the first byte after the last consumed newline (the resume point).
-public struct TranscriptChunk: Equatable, Sendable {
-    public let lines: [String]
-    public let endOffset: Int64
-
-    public init(lines: [String], endOffset: Int64) {
-        self.lines = lines
-        self.endOffset = endOffset
-    }
-}
-
-/// Discovers transcript files and reads their raw lines.
+/// Discovers transcript files and reads their lines.
 public protocol TranscriptDiscovering: Sendable {
     /// All discovered transcripts: CLI refs first, then desktop refs.
     func discover() -> [TranscriptRef]
-    /// Raw lines of a transcript; `[]` on any read failure.
-    func lines(of ref: TranscriptRef) -> [String]
-    /// Complete lines appended at/after `fromByteOffset` (a partial trailing line
-    /// is left unconsumed). `nil` on read failure or when the offset is past the
-    /// end of the file (truncation/rewrite — the caller restarts from 0).
-    func chunk(of ref: TranscriptRef, fromByteOffset: Int64) -> TranscriptChunk?
+    /// Feeds each complete line at/after `fromByteOffset` to `body` as bytes (a
+    /// partial trailing line is left unconsumed) and returns the resume offset.
+    /// `nil` on read failure or when the offset is past the end of the file
+    /// (truncation — the caller restarts from 0).
+    func readLines(of ref: TranscriptRef, fromByteOffset: Int64, _ body: (Data) -> Void) -> Int64?
 }
 
 /// Filesystem discovery of Claude Code transcript files from two scan roots:
@@ -61,8 +63,9 @@ public protocol TranscriptDiscovering: Sendable {
 /// - **Desktop** (`~/Library/Application Support/Claude/local-agent-mode-sessions`):
 ///   transcripts are nested under a `…/.claude/projects/…` path.
 ///
-/// In both cases, files under a `/subagents/` path component are ignored, and a
-/// missing root simply contributes nothing (never crashes).
+/// In both cases, transcripts under a `<sessionId>/subagents/` directory (at any
+/// depth) are included with that session as their `parentID`, so their usage folds
+/// into the parent session; a missing root simply contributes nothing (never crashes).
 ///
 /// `@unchecked Sendable`: `FileManager` is not `Sendable`, but it is only used for
 /// read-only enumeration and no shared state is mutated.
@@ -99,12 +102,8 @@ public struct TranscriptSource: TranscriptDiscovering, @unchecked Sendable {
         discoverCLI() + discoverDesktop()
     }
 
-    public func lines(of ref: TranscriptRef) -> [String] {
-        TranscriptFileReader.lines(of: ref.url)
-    }
-
-    public func chunk(of ref: TranscriptRef, fromByteOffset offset: Int64) -> TranscriptChunk? {
-        TranscriptFileReader.chunk(of: ref.url, fromByteOffset: offset)
+    public func readLines(of ref: TranscriptRef, fromByteOffset offset: Int64, _ body: (Data) -> Void) -> Int64? {
+        TranscriptFileReader.forEachLine(of: ref.url, fromByteOffset: offset, body)
     }
 
     // MARK: - CLI
@@ -124,7 +123,7 @@ public struct TranscriptSource: TranscriptDiscovering, @unchecked Sendable {
         return projectDirs.flatMap { projectDir -> [TranscriptRef] in
             guard isDirectory(projectDir), let entries = try? fileManager.contentsOfDirectory(
                 at: projectDir,
-                includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+                includingPropertiesForKeys: TranscriptRef.resourceKeys + [.isDirectoryKey],
                 options: [.skipsHiddenFiles],
             ) else {
                 return []
@@ -149,7 +148,7 @@ public struct TranscriptSource: TranscriptDiscovering, @unchecked Sendable {
         guard isDirectory(subagentsDir),
               let enumerator = fileManager.enumerator(
                   at: subagentsDir,
-                  includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+                  includingPropertiesForKeys: TranscriptRef.resourceKeys + [.isRegularFileKey],
                   options: [.skipsHiddenFiles],
               )
         else {
@@ -165,14 +164,15 @@ public struct TranscriptSource: TranscriptDiscovering, @unchecked Sendable {
     // MARK: - Desktop
 
     /// Recursively walk `desktopRoot` for `*.jsonl` files whose full path
-    /// contains `/.claude/projects/` and does NOT contain `/subagents/`.
+    /// contains `/.claude/projects/`; one under `<sessionId>/subagents/` is
+    /// attributed to that session.
     private func discoverDesktop() -> [TranscriptRef] {
         // Do NOT skip hidden files here: the transcripts live under a `.claude`
         // directory, which is hidden, so skipping hidden entries would prevent
         // the enumerator from ever descending into it.
         guard let enumerator = fileManager.enumerator(
             at: desktopRoot,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            includingPropertiesForKeys: TranscriptRef.resourceKeys + [.isRegularFileKey],
         ) else {
             return []
         }
@@ -205,9 +205,8 @@ public struct TranscriptSource: TranscriptDiscovering, @unchecked Sendable {
 
     private func makeRef(url: URL, origin: SessionOrigin, parentID: String? = nil) -> TranscriptRef {
         let id = url.deletingPathExtension().lastPathComponent
-        let modifiedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-            .contentModificationDate ?? Date(timeIntervalSince1970: 0)
-        return TranscriptRef(id: id, url: url, origin: origin, title: nil, modifiedAt: modifiedAt,
-                             parentID: parentID)
+        let stamp = TranscriptRef.stamp(of: url)
+        return TranscriptRef(id: id, url: url, origin: origin, title: nil, modifiedAt: stamp.modifiedAt,
+                             parentID: parentID, fileID: stamp.fileID)
     }
 }

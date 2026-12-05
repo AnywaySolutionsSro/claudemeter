@@ -25,15 +25,14 @@ struct UpdateBanner: View {
                         title: "You're on \(current)", release: updates.currentRelease, isExpanded: false,
                     )
                 }
-                HStack(spacing: scale.pt(8)) {
+                ButtonRow(spacing: scale.pt(8)) {
                     Button(installLabel) { updates.install() }
                         .font(scale.font(11)).keyboardShortcut(.defaultAction)
                     Button("Later") { updates.dismiss() }.font(scale.font(11))
                     Button("Skip this version") { updates.skipOffered() }.font(scale.font(11))
-                    Spacer()
-                    Button("Release notes") { openURL(release.pageURL) }
-                        .buttonStyle(.link).font(scale.font(10))
                 }
+                Button("Release notes") { openURL(release.pageURL) }
+                    .buttonStyle(.link).font(scale.font(10))
             }
         case let .downloading(release, progress):
             box(tint: .blue) { UpdateProgressView(release: release, progress: progress) }
@@ -63,12 +62,11 @@ struct UpdateBanner: View {
                 title("Update to \(release.version) failed")
                 Text(message).font(scale.font(10)).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: scale.pt(8)) {
+                ButtonRow(spacing: scale.pt(8)) {
                     Button("Try again") { updates.install() }.font(scale.font(11))
+                    Button("Dismiss") { updates.dismiss() }.font(scale.font(11))
                     Button("Download manually") { openURL(release.pageURL) }
                         .buttonStyle(.link).font(scale.font(10))
-                    Spacer()
-                    Button("Dismiss") { updates.dismiss() }.font(scale.font(11))
                 }
             }
         case .idle, .checking, .upToDate, .failed(nil, _):

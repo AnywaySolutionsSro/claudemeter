@@ -25,17 +25,19 @@ final class ApiSpendStore: ObservableObject {
     /// When the displayed figures were actually fetched. Never leave this implicit: a
     /// cached snapshot rendered without it reads as current.
     @Published private(set) var lastUpdated: Date?
-    @Published private(set) var isLoading = false
+    /// Throttle, backoff, in-flight and key-removal generation (`PollGate`). Throttles
+    /// on the last *attempt*, so a failing fetch can't re-run on every dropdown open.
+    @Published private(set) var gate = PollGate(minInterval: ApiSpendStore.throttle)
+    var isLoading: Bool { gate.isLoading }
     /// Cached like `AuthModel.state`: the dropdown asks this once a second, and hitting the
     /// Keychain that often is what made macOS prompt repeatedly.
     @Published private(set) var hasKey: Bool
 
     private let client: CostClient
     private let keys: AdminKeyStore
-    /// Timestamp of the last *attempt*, not the last success — a failing fetch must still
-    /// throttle, or every dropdown open re-runs the whole request while broken.
-    private var lastAttempt: Date?
-    private var backoffUntil: Date?
+    /// The dropdown's figures for the current reading and month; not `@Published` — it is
+    /// derived on demand and must not trigger a re-render of its own.
+    private var cachedSummary: ApiSpendSummary?
     private var timer: Timer?
     /// The time-format setting, stamped into the widget's copy of the data.
     var clockStyleProvider: (() -> ClockStyle)?
@@ -48,17 +50,20 @@ final class ApiSpendStore: ObservableObject {
         lastUpdated = snapshot?.fetchedAt
     }
 
+    /// Month to date, last month and top models for `snapshot`, recomputed only when the
+    /// reading or the UTC month changes — the dropdown asks once a second.
+    func summary(now: Date) -> ApiSpendSummary? {
+        guard let snapshot else { return nil }
+        if let cachedSummary, cachedSummary.isCurrent(for: snapshot, now: now) { return cachedSummary }
+        let summary = ApiSpendSummary(snapshot: snapshot, now: now)
+        cachedSummary = summary
+        return summary
+    }
+
     /// Re-read after Settings saves or clears the key.
     func refreshKeyState() {
         let present = keys.hasKey
         if hasKey != present { hasKey = present }
-    }
-
-    /// Invalidate the tick — the store outlives the app today, but a second instance
-    /// would otherwise leak a timer into the run loop.
-    func stop() {
-        timer?.invalidate()
-        timer = nil
     }
 
     deinit { timer?.invalidate() }
@@ -80,30 +85,36 @@ final class ApiSpendStore: ObservableObject {
         }
 
         let now = Date()
-        if let backoffUntil, now < backoffUntil { return }
-        if !force, let lastAttempt, now.timeIntervalSince(lastAttempt) < Self.throttle { return }
-        guard !isLoading else { return }
-
-        isLoading = true
-        lastAttempt = now
-        defer { isLoading = false }
-
+        guard gate.allows(now: now, force: force) else { return }
+        let ticket = gate.begin(now: now)
+        let result: Result<ApiSpendSnapshot, Error>
         do {
-            let fresh = try await client.fetchMonthToDate(now: Date())
+            result = try await .success(client.fetchMonthToDate(now: Date()))
+        } catch {
+            result = .failure(error)
+        }
+        // The key was removed while the request was in flight: its figures must not
+        // come back into memory, the cache or the widget.
+        guard gate.end(ticket) else { return }
+        switch result {
+        case let .success(fresh):
             snapshot = fresh
             lastUpdated = fresh.fetchedAt
             errorMessage = nil
             statusNote = nil
-            backoffUntil = nil
+            gate.succeeded()
             Self.writeCache(fresh)
             deliverToWidget(fresh)
-        } catch let CostError.rateLimited(retryAfter) {
-            backoffUntil = Date().addingTimeInterval(retryAfter ?? 120)
+        case let .failure(CostError.rateLimited(retryAfter)):
+            gate.backOff(retryAfter: retryAfter, fallback: Self.rateLimitFallback, now: Date())
             present(CostError.rateLimited(retryAfter: retryAfter))
-        } catch {
+        case let .failure(error):
             present(error)
         }
     }
+
+    /// Backoff after a 429 that came without a `Retry-After`.
+    private static let rateLimitFallback: TimeInterval = 120
 
     /// Distinguishes "no data at all" from "stale data shown below", the way `UsageStore`
     /// does. A failed refresh must never silently overwrite a good reading.
@@ -137,12 +148,11 @@ final class ApiSpendStore: ObservableObject {
     /// Forget everything when the key is removed, so no stale figures linger.
     func reset() {
         hasKey = false
+        gate.reset()
         snapshot = nil
         errorMessage = nil
         statusNote = nil
         lastUpdated = nil
-        lastAttempt = nil
-        backoffUntil = nil
         try? FileManager.default.removeItem(at: Self.cacheURL)
         try? FileManager.default.removeItem(at: Self.widgetInboxURL())
         WidgetCenter.shared.reloadAllTimelines()

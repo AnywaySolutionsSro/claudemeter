@@ -128,10 +128,12 @@ struct UpdateInstaller: Sendable {
     /// throwing, otherwise it returns after the swap (quit-time install). `async` so
     /// the blocking `lsregister`/`killall` calls run off the main actor.
     func install(_ staged: StagedUpdate, over target: URL, relaunch: Bool = true) async throws {
-        try installNow(staged, over: target, relaunch: relaunch)
+        try installNow(staged, over: target, relaunch: relaunch, checkRevocation: true)
     }
 
-    /// The synchronous swap, for `applicationShouldTerminate` where nothing may suspend.
+    /// The synchronous swap, for `applicationShouldTerminate` where nothing may suspend
+    /// (there `checkRevocation` is false: no network round-trip on the main thread at
+    /// quit — the stage was already revocation-checked when it was staged).
     ///
     /// The bundle is verified again first: it may have sat on disk for a day, and
     /// anything that touched it in the meantime must not be swapped in. Then, crash-safe
@@ -140,9 +142,9 @@ struct UpdateInstaller: Sendable {
     /// `replaceItemAt` swaps it in — the installed app is either the old or the new
     /// bundle at every instant, never absent. The old bundle is kept as a backup
     /// through the swap and only trashed afterwards.
-    func installNow(_ staged: StagedUpdate, over target: URL, relaunch: Bool) throws {
+    func installNow(_ staged: StagedUpdate, over target: URL, relaunch: Bool, checkRevocation: Bool) throws {
         let source = URL(fileURLWithPath: staged.bundlePath)
-        try BundleVerifier.verify(bundleURL: source, expectedVersion: staged.version)
+        try BundleVerifier.verify(bundleURL: source, expectedVersion: staged.version, checkRevocation: checkRevocation)
         try swap(staged: source, over: target, relaunch: relaunch)
     }
 

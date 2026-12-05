@@ -89,11 +89,12 @@ final class ChatGPTAuthModel: ObservableObject {
         ChatGPTAccountStore.log.notice("chatgpt: signed out")
     }
 
-    /// The grant is dead server-side: drop it and say so, so the user sees "sign in
-    /// again" rather than limits that silently stopped being live.
+    /// The grant is dead server-side: say so, so the user sees "sign in again" rather
+    /// than limits that silently stopped being live. Nothing to delete: the vault only
+    /// reports a sign-out after clearing the login itself (dead grant) or finding the
+    /// item already gone — and deleting here could hit a login made since.
     func sessionExpired() {
         guard state == .signedIn else { return }
-        account.clear()
         forget(message: ChatGPTError.sessionExpired.errorDescription)
         ChatGPTAccountStore.log.notice("chatgpt: session expired — signed out")
     }

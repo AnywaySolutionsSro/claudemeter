@@ -19,6 +19,15 @@ struct UsageContextInputs {
     let codexReached: LimitWindow?
     /// When this scan ran — the instant `codexLimits` was evaluated at.
     let scannedAt: Date
+    /// Session id → its transcript (both tools), so auto-resume reads a tail
+    /// without searching the scan roots.
+    let transcriptURLs: [String: URL]
+
+    /// Last lines of a session's transcript, for the cutoff gate; `[]` when the
+    /// scan didn't see it.
+    func tailLines(forSessionID id: String) -> [String] {
+        transcriptURLs[id].map { TranscriptTail.lines(of: $0) } ?? []
+    }
 }
 
 /// Observable view-model that periodically scans local Claude Code transcripts
@@ -34,6 +43,9 @@ final class SessionMonitor: ObservableObject {
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var latestProcesses: [LiveProcess] = []
     @Published private(set) var latestCodexProcesses: [LiveProcess] = []
+    /// Owning terminal per running session (both tools), resolved once per scan off
+    /// the main actor — the Sessions window reads this instead of walking libproc.
+    @Published private(set) var terminalKinds: [String: TerminalKind] = [:]
     /// Codex's limit windows as of the last scan (a window whose reset passed reads as
     /// full), or nil with no reading. Never merged with Claude's: both have a "Weekly".
     @Published private(set) var codexLimits: UsageSnapshot?
@@ -191,7 +203,6 @@ final class SessionMonitor: ObservableObject {
             discoverer: TranscriptSource(),
             processProbe: LibprocProcessProbe(),
             desktopDetector: DesktopAppProbe(),
-            snapshotLimit: 20, // enough running sessions to fill the extra-large widget
         )
     }
 
@@ -233,6 +244,8 @@ final class SessionMonitor: ObservableObject {
         sessions = allSessions
         latestProcesses = processes
         latestCodexProcesses = codex.processes
+        let kinds = result.terminalKinds.merging(codex.isPresent ? codex.terminalKinds : [:]) { claude, _ in claude }
+        if kinds != terminalKinds { terminalKinds = kinds }
         // The newer of the live ChatGPT reading and the transcript one, so the gauges,
         // pill, history, alerts and the auto-resume gate all see the freshest figure.
         let live = liveCodexProvider?()
@@ -256,7 +269,7 @@ final class SessionMonitor: ObservableObject {
         let shownSessions = allSessions.filter { !widgetTools.hidden.contains($0.effectiveTool) }
         let widgetSessions = shownSessions.filter { $0.running == .running || armedSet.contains($0.id) }
         let snap = SessionSnapshot.make(
-            from: widgetSessions, now: result.snapshot.generatedAt,
+            from: widgetSessions, now: now,
             limit: 20, runningOnly: false, armedSessionIDs: armedIDs, armableSessionIDs: armable,
         )
         let usage = usageProvider?()
@@ -283,7 +296,9 @@ final class SessionMonitor: ObservableObject {
                                    codexProcesses: codex.processes, armableIDs: armable,
                                    codexLimits: codexUsage,
                                    codexReached: CodexLimits.reachedWindow(reading, now: now),
-                                   scannedAt: now))
+                                   scannedAt: now,
+                                   transcriptURLs: result.transcriptURLs
+                                       .merging(codex.transcriptURLs) { claude, _ in claude }))
     }
 
     /// Seed Codex's history from the readings already in its transcripts when it lacks
@@ -311,53 +326,5 @@ final class SessionMonitor: ObservableObject {
         codexInsightsAt = now
         let insights = UsageInsights.compute(history: codexHistory, now: now)
         if insights != codexInsights { codexInsights = insights }
-    }
-
-    /// Last `maxLines` non-empty lines of a session's transcript, for the cutoff gate.
-    /// Reads only the file's tail: this runs on the main actor every scan while a
-    /// resume window is open, and transcripts reach hundreds of MB.
-    /// Codex transcripts are `~/.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<id>.jsonl`.
-    nonisolated static func tailLines(forSessionID id: String, tool: AgentTool = .claude,
-                                      maxLines: Int = 40) -> [String] {
-        let roots = switch tool {
-        case .claude: [TranscriptSource.defaultCLIRoot, TranscriptSource.defaultDesktopRoot]
-        case .codex: [CodexTranscriptSource.defaultHome.appendingPathComponent("sessions", isDirectory: true)]
-        }
-        let matches: (String) -> Bool = switch tool {
-        case .claude: { $0 == "\(id).jsonl" }
-        case .codex: { $0.hasPrefix("rollout-") && $0.hasSuffix("-\(id).jsonl") }
-        }
-        for root in roots {
-            if let url = findTranscript(under: root, matching: matches) {
-                guard let tail = tailBytes(of: url, count: tailReadBytes) else { return [] }
-                let content = String(decoding: tail.data, as: UTF8.self)
-                var lines = content.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-                // The first line of a mid-file read is almost certainly cut in half.
-                if tail.truncated, lines.count > 1 { lines.removeFirst() }
-                return Array(lines.suffix(maxLines))
-            }
-        }
-        return []
-    }
-
-    private nonisolated static let tailReadBytes = 256 * 1024
-
-    /// The last `count` bytes; `truncated` when the file was longer than that (so the
-    /// first line of `data` may start mid-line).
-    private nonisolated static func tailBytes(of url: URL, count: Int) -> (data: Data, truncated: Bool)? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let end = try? handle.seekToEnd() else { return nil }
-        let truncated = end > UInt64(count)
-        let start = truncated ? end - UInt64(count) : 0
-        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.readToEnd() else { return nil }
-        return (data, truncated)
-    }
-
-    private nonisolated static func findTranscript(under root: URL, matching matches: (String) -> Bool) -> URL? {
-        let fm = FileManager.default
-        guard let e = fm.enumerator(at: root, includingPropertiesForKeys: nil) else { return nil }
-        for case let url as URL in e where matches(url.lastPathComponent) { return url }
-        return nil
     }
 }

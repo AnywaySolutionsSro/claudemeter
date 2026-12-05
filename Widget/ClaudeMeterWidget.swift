@@ -55,7 +55,8 @@ struct SnapshotEntry: TimelineEntry {
     }
 }
 
-/// Reads the snapshot the main app publishes to the shared App Group container.
+/// Reads the snapshot the main app delivers into this widget's own container (a
+/// sandboxed widget can't read what the non-sandboxed app writes to the App Group).
 struct Provider: TimelineProvider {
     private let store = SnapshotStore()
 
@@ -319,7 +320,7 @@ struct ClaudeMeterWidgetEntryView: View {
                             Text("🤖")
                                 .font(.system(size: compact ? 9 : 10))
                                 .grayscale(1)
-                            Text(shortModel(model))
+                            Text(Formatting.shortModel(model))
                                 .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                         }
@@ -354,11 +355,6 @@ struct ClaudeMeterWidgetEntryView: View {
                     .opacity(0.28)
             }
         }
-    }
-
-    /// Trim the common `claude-` prefix for compact display, e.g. `opus-4-8`.
-    private func shortModel(_ model: String) -> String {
-        model.hasPrefix("claude-") ? String(model.dropFirst("claude-".count)) : model
     }
 
     /// A toggle-style pill that runs `intent` on tap. The track stays a consistent

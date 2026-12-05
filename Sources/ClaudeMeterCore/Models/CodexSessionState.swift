@@ -80,6 +80,12 @@ public struct CodexSessionState: Sendable, Equatable {
         }
     }
 
+    /// Fold one line's bytes in place (the scanner's incremental path).
+    mutating func fold(line: Data, importedIDs: Set<String>) {
+        guard let parsed = CodexTranscriptParser.parse(line) else { return }
+        apply(parsed, importedIDs: importedIDs)
+    }
+
     private mutating func apply(_ line: CodexTranscriptLine, importedIDs: Set<String>) {
         if let timestamp = line.timestamp {
             firstActivity = min(firstActivity ?? timestamp, timestamp)

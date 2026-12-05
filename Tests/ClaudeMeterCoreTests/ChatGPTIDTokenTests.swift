@@ -10,7 +10,7 @@ func makeJWT(_ payload: [String: Any]) -> String {
 }
 
 struct ChatGPTIDTokenTests {
-    @Test func readsAccountEmailPlanAndExpiry() throws {
+    @Test func readsAccountEmailAndExpiry() throws {
         let jwt = makeJWT([
             "email": "j@example.com",
             "exp": 1_800_000_000,
@@ -19,7 +19,6 @@ struct ChatGPTIDTokenTests {
         let claims = try #require(ChatGPTIDToken.claims(from: jwt))
         #expect(claims.accountID == "acct-1")
         #expect(claims.email == "j@example.com")
-        #expect(claims.planType == "pro")
         #expect(claims.expiresAt == Date(timeIntervalSince1970: 1_800_000_000))
     }
 

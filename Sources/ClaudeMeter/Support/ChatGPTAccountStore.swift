@@ -34,10 +34,6 @@ final class ChatGPTAccountStore: @unchecked Sendable {
     /// Whether a login is stored — metadata only, safe to ask from UI code.
     var exists: Bool { keychain.exists(account: Self.account) }
 
-    func load() throws -> ChatGPTTokens {
-        try mapped { try vault.load() }
-    }
-
     func save(_ tokens: ChatGPTTokens) throws {
         try vault.save(tokens)
     }
@@ -95,13 +91,13 @@ private struct KeychainTokenItem: ChatGPTTokenPersistence {
     }()
 
     func read() throws -> ChatGPTTokens? {
-        let item: Keychain.Item
+        let data: Data
         do {
-            item = try keychain.read(account: ChatGPTAccountStore.account)
+            data = try keychain.read(account: ChatGPTAccountStore.account)
         } catch KeychainError.notFound {
             return nil
         }
-        return try Self.decoder.decode(ChatGPTTokens.self, from: item.data)
+        return try Self.decoder.decode(ChatGPTTokens.self, from: data)
     }
 
     func write(_ tokens: ChatGPTTokens) throws {

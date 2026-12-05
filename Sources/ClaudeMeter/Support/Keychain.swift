@@ -19,21 +19,17 @@ enum KeychainError: Error, LocalizedError {
 /// Read/write a generic-password Keychain item by service name. Items are created by this
 /// app, so they read back without a prompt (the ACL follows the code signature).
 struct Keychain {
-    struct Item {
-        let data: Data
-        let account: String?
-    }
-
     let service: String
 
     /// Store this item in the **data-protection** keychain rather than the legacy
     /// file-based login keychain.
     ///
-    /// The legacy keychain ignores `kSecAttrAccessible` and its file is carried by Time
-    /// Machine and Migration Assistant — acceptable for a short-lived OAuth token, not for
-    /// a Console admin key that grants full organization access. The two keychains are
-    /// separate stores, so this must be consistent across every query for an item or it
-    /// becomes invisible to its own accessors.
+    /// Only `AdminKeyStore` asks for it, and only as a first try: Developer ID builds
+    /// lack the entitlement (-34018), so the admin key — like the OAuth and ChatGPT
+    /// tokens — ends up in the legacy login keychain, a reviewed and accepted trade-off
+    /// (see CLAUDE.md, "API spend"). The two keychains are separate stores, so this must
+    /// be consistent across every query for an item or it becomes invisible to its own
+    /// accessors.
     var dataProtection = false
 
     private var scopeAttributes: [String: Any] {
@@ -45,12 +41,12 @@ struct Keychain {
         ]
     }
 
-    func read(account: String? = nil) throws -> Item {
+    /// The item's secret.
+    func read(account: String? = nil) throws -> Data {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecReturnData as String: true,
-            kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         if let account { query[kSecAttrAccount as String] = account }
@@ -60,15 +56,10 @@ struct Keychain {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
 
         guard status != errSecItemNotFound else { throw KeychainError.notFound }
-        guard
-            status == errSecSuccess,
-            let dict = result as? [String: Any],
-            let data = dict[kSecValueData as String] as? Data
-        else {
+        guard status == errSecSuccess, let data = result as? Data else {
             throw KeychainError.unexpectedStatus(status)
         }
-
-        return Item(data: data, account: dict[kSecAttrAccount as String] as? String)
+        return data
     }
 
     /// Does an item exist, without reading its secret?
@@ -89,8 +80,8 @@ struct Keychain {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
-    /// Update the existing item in place (matching the same service + account so we never
-    /// clobber or duplicate Claude Code's credential).
+    /// Update the existing item in place, or add it. Matching on service + account keeps
+    /// one item per credential (every service here is ClaudeMeter's own).
     func write(_ data: Data, account: String?) throws {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

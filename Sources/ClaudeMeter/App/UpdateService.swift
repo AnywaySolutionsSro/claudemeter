@@ -1,5 +1,6 @@
 import AppKit
 import ClaudeMeterCore
+import Combine
 import Foundation
 import os
 
@@ -52,7 +53,9 @@ enum UpdateState: Equatable {
 /// quit was missed); "Skip this version" persists and discards the stage.
 @MainActor
 final class UpdateService: ObservableObject {
-    @Published private(set) var state: UpdateState = .idle
+    /// Written only by `UpdateService` and its own extensions (`+Stage`, `+Choices`);
+    /// everything else reads it.
+    @Published var state: UpdateState = .idle
     /// "Remind me later" until this date: the prompt is hidden and the notification
     /// fires again when it passes.
     @Published var snoozedUntil: Date?
@@ -90,6 +93,10 @@ final class UpdateService: ObservableObject {
     /// soon as the stage lands instead of prompting.
     private var installAfterStage = false
     private var isLoadingCurrentRelease = false
+    /// Mirrors "an install is deferred to the next restart" into sudden termination
+    /// (see `UpdateService+Stage`); the flag keeps disable/enable calls balanced.
+    var pendingInstallObserver: AnyCancellable?
+    var suddenTerminationDisabled = false
 
     /// True while the dropdown should show the restart prompt: a stage is ready and the
     /// user hasn't snoozed it or deferred it to the next restart.
@@ -105,8 +112,8 @@ final class UpdateService: ObservableObject {
 
     /// The staged version is the one the user chose to install on the next restart.
     var isDeferredToRestart: Bool {
-        guard let staged, let pending = settings.pendingInstallVersion else { return false }
-        return pending == staged.version.description
+        guard let staged else { return false }
+        return UpdatePolicy.isPendingInstall(settings.pendingInstallVersion, of: staged)
     }
 
     init(
@@ -136,6 +143,7 @@ final class UpdateService: ObservableObject {
     private let installNow = CommandLine.arguments.contains(UpdateService.installNowArgument)
 
     func start() {
+        observePendingInstall()
         if installNow {
             log.notice("\(Self.installNowArgument, privacy: .public): checking and installing immediately")
             installAfterStage = true
@@ -176,27 +184,6 @@ final class UpdateService: ObservableObject {
             : UpdatePolicy.isCheckDue(lastCheck: settings.lastUpdateCheck, now: now)
         guard due else { return }
         check(userInitiated: false)
-    }
-
-    /// A stage left by an earlier run: install it now if the user asked for "next
-    /// restart" and the quit-time swap was missed, otherwise offer it again. A stage
-    /// for the running version (the quit-time swap worked) is cleaned up.
-    private func adoptStagedFromDisk() {
-        guard let found = installer.loadStaged() else { return }
-        switch UpdatePolicy.disposition(of: found, current: currentVersion, latest: nil) {
-        case .discard, .replace:
-            installer.discard(found)
-            if settings.pendingInstallVersion == found.version.description { settings.pendingInstallVersion = nil }
-        case .keep:
-            staged = found
-            state = .ready(found.release)
-            if isDeferredToRestart {
-                log.notice("pending \(found.release.tagName, privacy: .public) found at launch; installing")
-                install()
-            } else {
-                onUpdateReady?(found.release)
-            }
-        }
     }
 
     /// "Check now" from Settings — ignores the interval and the auto-check switch.
@@ -270,9 +257,7 @@ final class UpdateService: ObservableObject {
                 if wantsInstall { install() }
                 return
             case .replace, .discard:
-                installer.discard(staged)
-                self.staged = nil
-                if isDeferredToRestart { settings.pendingInstallVersion = nil }
+                discardStage(staged)
             }
         }
         switch decision {
@@ -358,10 +343,7 @@ final class UpdateService: ObservableObject {
             do {
                 try await installer.install(staged, over: bundleURL)
             } catch {
-                let message = error.localizedDescription
-                log.error("install \(release.tagName, privacy: .public) failed: \(message, privacy: .public)")
-                state = .failed(release, message: message)
-                onInstallFailed?(message)
+                installFailed(release, stage: staged, error: error)
             }
         }
     }
@@ -396,11 +378,7 @@ final class UpdateService: ObservableObject {
     func skipOffered() {
         guard let release = state.offeredRelease, !state.isBusy else { return }
         settings.skippedUpdateVersion = release.version.description
-        if let staged, staged.version == release.version {
-            installer.discard(staged)
-            self.staged = nil
-        }
-        if settings.pendingInstallVersion == release.version.description { settings.pendingInstallVersion = nil }
+        if let staged, staged.version == release.version { discardStage(staged) }
         snoozedUntil = nil
         reminderTimer?.invalidate()
         log.notice("skipped \(release.tagName, privacy: .public)")

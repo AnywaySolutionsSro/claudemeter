@@ -22,7 +22,29 @@ Two SwiftPM targets, strict separation:
 
 Data flow: `AccountStore` (token in own Keychain item) → `UsageClient` (`GET /api/oauth/usage`)
 → `UsageResponseDecoder` → `UsageSnapshot` → `UsageStore` (`@Published`) → `MenuBarLabel`
-(NSImage pill) + `MenuContentView` (dropdown).
+(NSImage pill) + `MenuContentView` (dropdown). `UsageStore` polls every **5 min** (300 s), plus
+a refresh on popover-open and on wake, all behind a **≥ 30 s** minimum fetch interval
+(`PollGate`).
+
+**Limit alerts are one pipeline for both tools:** `LimitEvents.detect` → `LimitAlertTracker.ingest`.
+Claude's live readings reach it through `UsageStore.onLiveReading` (never the launch-time cache;
+`isFirst` re-seeds the baseline silently, the old `hasLiveBaseline` rule), Codex's through
+`SessionMonitor.onCodexLimits`. `ingest` returns the events, and `LimitEvents.isRunningLow`
+decides the low-usage Shortcut (a session/weekly crossing ≥ 90%, once per reading). Extra-usage
+alerts have their own callback (`onExtraUsageAlerts`).
+
+**History files** (`history.json`, `codex-history.json`) share one recording rule,
+`SampleHistory`: a changed figure is always recorded, an unchanged one at most every 5 min,
+4000 samples kept. They are written **atomically** (`SampleHistoryFile.save` throws; the app
+logs a failure in category `history`) — decoding is all-or-nothing, so a truncated write would
+wipe the history. `UsageInsights` (burn, pace, sparkline trend, maxed-this-week) is computed
+when a history changes and published by `UsageStore.insights` / `SessionMonitor.codexInsights`;
+`UsageInsightsView` only reads it (the dropdown re-renders every second).
+
+**Server numbers never reach `Int(_:)` unchecked:** `Int(_:)` traps on a finite out-of-range
+`Double`, and a trap while decoding the cached body is a crash loop. `Money` range-checks and
+uses `Int(exactly:)` (out of range = no reading); `UsageBucket` drops a reset outside
+1970…2286 (it would trap the countdown).
 
 ### Which limit windows exist depends on the account
 
@@ -70,10 +92,27 @@ Scan roots: `~/.claude/projects` (CLI) **and** `~/Library/Application Support/Cl
 local-agent-mode-sessions/**/.claude/projects` (desktop agent/Cowork). Plain desktop chat is
 server-side and not trackable.
 
+**Scan cost — don't revert these** (cold scan of a 3.9 GB corpus: 11.6 GB → 385 MB peak RSS,
+42.7 s → 18.6 s; warm scan ~300 ms → ~20 ms):
+- One `IncrementalFileCache` serves both scanners (Claude and Codex): files are read in 4 MB
+  blocks as byte slices (`TranscriptFileReader.forEachLine`), never whole, with an
+  autorelease pool per file and per block — without them a cold scan held every file's
+  Foundation temporaries until it ended.
+- `TranscriptParser` JSON-parses only lines that can hold `assistant` (`JSONLine.Probe`): the
+  literal bytes **or any `\u006`/`\u007` escape** (the only way JSON can spell those letters),
+  so the prefilter never drops a record a full parse would keep. A line that fails the byte
+  parse is retried lossily decoded and trimmed, as the old `String` path did.
+- A file whose **inode** changed (an atomic rewrite) restarts from byte 0 even when it grew;
+  resuming at the old offset folded the new file's middle onto the old state.
+- Each session's parent + subagent totals are merged once and cached against the files'
+  entry versions (`SessionScanner.mergedByParent`): an unchanged session does no merge work.
+- `ScanResult` carries each session's transcript URL (auto-resume reads its tails from it,
+  never by re-discovering) and the terminal kinds, computed once in the scan.
+
 ### Extra usage feature (paid overage tracking, read-only)
 
 The **extra usage** allowance that bills on top of the subscription comes free with the
-usage reading `UsageStore` already makes every 30s — `extra_usage` and `spend` in the
+usage reading `UsageStore` already makes (every 5 min, ≥ 30 s apart) — `extra_usage` and `spend` in the
 same body. `UsageResponseDecoder` turns whichever reads cleanly into `ExtraUsage`
 (**`spend` wins**, mirroring `limits[]` over `seven_day_<model>`); it reaches the
 dropdown (`ExtraUsageSection`) and the widget (through `SessionSnapshot.extraUsage`,
@@ -120,13 +159,30 @@ gets `continue` typed into its iTerm2 tab. Pipeline:
   meaningful transcript entry is a `<synthetic>` `isApiErrorMessage` containing "limit").
 - **App**: `AutoResumeCoordinator` (@MainActor) runs the planner each ~10s scan and performs the
   side effects — scheduling (staggered), the `ITermDriver` (`NSAppleScript` `write text`, matched
-  by `tty`), the tty-reuse defense (`LibprocProcessProbe`), and notifications.
+  by `tty`), the tty-reuse defense (`LibprocProcessProbe`), and notifications. The session →
+  (unique process, tty, drivable terminal) gate is `AutoResumePlanner.resolve`, shared by the
+  planner and the Sessions window's test resume; both produce a core `ResumeTarget`.
+- **iTerm2 scripting** (`ITermScript`, core, tested): the scripts address **only iTerm2, never
+  System Events** — that needs a second Automation consent, and a declined one made every resume
+  fail. Whether iTerm2 runs is `NSRunningApplication` (bundle id `com.googlecode.iterm2`), checked
+  in Swift. The resume block is wrapped in `with timeout of 5 seconds` (it runs on the main
+  thread; AppleScript's default is ~2 min); a timeout (`-1712`) is `ResumeError.timedOut`, a
+  retryable failure the retry window re-attempts. The authorize script (`get version`) has no
+  timeout — it waits on the consent prompt.
+- **Master switch off** = each scan drops the tool's baseline and open window and cancels
+  scheduled resumes (`cancelPending`, same as a hidden tool), so re-enabling later can't read
+  the gap as a refill or post a late "window ended"; the sleep assertion is held only while
+  auto-resume is on *and* something is armed. "window exhausted" logs once per blocking window.
 
 **Retry window (critical).** A refill is detected on a *single* scan, but the gates (live process,
 eligible tail) may not all hold at that instant — and a reset during sleep is only seen on wake. So
 a refill opens a **5-min retry window** (`resumeWindowSeconds`); every scan re-attempts armed
 sessions that haven't fired, and a *failed* attempt un-marks the session so it retries. Without this
 the feature was a fragile one-shot that silently missed. Don't revert it to fire-once.
+A **timeout** is the exception: iTerm2 may have typed `continue` and answered late, so the
+session is retried only after `ResumeWindow.unconfirmedHoldSeconds` (20 s, at least one skipped
+scan, `retry(_:notBefore:)`) — by then the transcript shows the `continue` and the session is
+no longer eligible, instead of getting it twice.
 
 **Diagnosing a miss.** Every decision logs at `.notice` (persisted, unlike `.info`):
 `/usr/bin/log show --last 6h --predicate 'subsystem == "com.jakubzak.claudemeter" AND category == "autoresume"'`
@@ -259,14 +315,17 @@ Everything is tagged with `AgentTool` (`.claude`/`.codex`); `SessionUsage.tool` 
 - **Show Claude / Show Codex** (`Settings.showClaude` / `showCodex`, default on; Settings →
   General, shown once Codex is present or signed in). `ToolVisibility` resolves them: never
   both hidden (the last toggle on is disabled, and a hidden Claude comes back whenever Codex
-  isn't available). A hidden tool leaves the dropdown, the battery, the widget (gauges and
+  can't stand in for it — not available, hidden, or **not connected to ChatGPT**; the same
+  condition `canHide(.claude, …)` asks for, so signing out of ChatGPT never leaves a signed-in
+  Claude behind a "Sign in" pill with its alerts and auto-resume off). The app builds it in
+  one place, `Settings.toolVisibility(codexPresent:codexConnected:)`. A hidden tool leaves the dropdown, the battery, the widget (gauges and
   session rows and the running-count chip, via the optional `SessionSnapshot.hiddenTools`),
-  its limit alerts (`LimitAlertTracker.resetBaseline` while hidden, so the first reading after
-  showing it again seeds silently) and auto-resume (`AutoResumeCoordinator.handleScan(tools:)`
+  its limit alerts (Codex: `LimitAlertTracker.resetBaseline` while hidden, so the first reading
+  after showing it again seeds silently; Claude: `ingest(notify: false)` — the baseline keeps
+  advancing and the low-usage Shortcut still runs, as it always did) and auto-resume (`AutoResumeCoordinator.handleScan(tools:)`
   drops its baseline the same way and bumps a per-tool epoch that cancels already-scheduled
   staggered resumes); the Sessions window still lists everything.
-  `showCodex` replaced `showCodexInMenuBar`: its stored value is migrated once and the old
-  key removed. Widget gauges follow the battery's rule — only connected, shown tools.
+  Widget gauges follow the battery's rule — only connected, shown tools.
 - **UI/alerts:** colours only via `ToolPalette` (Claude `#D97757`, Codex `#10A37F`; the widget
   reads them through `WidgetToolColor`). Notification ids and titles are namespaced per tool
   (`LimitEvents`, "Codex · …"), so same-named alerts never replace each other. All Codex UI stays
@@ -324,6 +383,22 @@ install. Download-only installs (`.available`) still open the release page.
   requirement pinned to team `72K9YQF24J` + bundle ID, nested code checked, plus Info.plist
   version == release version. A dev-team (`./build.sh --install`) build fails this on purpose —
   only CI releases are ever installed. Logs: category `updater` at `.notice`.
+- **A failed install keeps the stage only when the revocation check couldn't reach Apple.**
+  Staging and "Restart now" enforce an online revocation check (the bundle is written without
+  quarantine, so Gatekeeper never assesses it). `InstallFailure(signingStatus:)` (core) maps
+  only the network/OCSP/CRL-unreachable `OSStatus`es (`errSecNetworkFailure`,
+  `errSecOCSPUnavailable`, `errSecIncompleteCertRevocationCheck`, … and their
+  `CSSMERR_APPLETP_*` spellings) to `UpdateError.revocationUnreachable`: the stage stays and
+  "Try again" installs it offline-safe. A **real** revocation (`errSecCertificateRevoked` /
+  `CSSMERR_TP_CERT_REVOKED`, a revoked notarization), any other signature/requirement failure,
+  a version mismatch, a swap failure (the installer already removed the stage) and any unknown
+  status discard it. Don't widen the keep list to "any signature error".
+- **Sudden termination is disabled exactly while an install is deferred to the next restart**
+  (`UpdateService+Stage`, observing `pendingInstallVersion`): `Info.plist` opts in, and with it
+  logout / restart / shutdown would kill the app without `applicationShouldTerminate` and skip
+  the quit-time swap. The quit-time install runs on the main thread, so it skips **only** the
+  online revocation round-trip (the stage passed it when staged); signature, team, bundle id,
+  nested code and version are still checked.
 - **End-to-end test recipe:** `MARKETING_VERSION=01.00.00 ./build.sh --install` runs a build that
   believes it's older than the latest release, so the real download/verify/swap/relaunch path can
   be exercised against a genuine notarized release.
@@ -420,8 +495,9 @@ signature, not the hardware). Jakub reviewed and accepted this on 2026-09-01: th
 the macOS norm for a Developer ID app, and **Anthropic's own Claude Code and Claude desktop
 app store their credentials in the same login keychain on the same machine**, as do Chrome,
 Arc, VS Code and NordVPN. Closing it would need the `keychain-access-groups` entitlement plus
-the Keychain Sharing capability on the App ID — feasible (the app already embeds a
-provisioning profile for App Groups) but not worth it for this. If you want to reduce risk,
+the Keychain Sharing capability on the App ID, and with it a provisioning profile —
+feasible but not worth it for this (the App Group entitlement that once brought a profile in
+was dropped as unused). If you want to reduce risk,
 reduce the credential's *privilege* (a service-account key, or an expiring key), not its
 storage tier.
 
@@ -544,21 +620,48 @@ CodeQL runs on `main` weekly as an advisory scan (Security tab).
   signature; an ad-hoc signature changes each build, so `./build.sh --spm` builds re-prompt.
   The default `./build.sh --install` is dev-team signed (stable), so it prompts once. Don't
   "fix" this in code — it's expected for ad-hoc fallback builds.
+- **The global ⌥⌘U hotkey is a setting** (`Settings.globalHotKeyEnabled`, default on, Settings →
+  General). A Carbon hotkey shadows the combination in *every* app — ⌥⌘U is View Source in
+  Safari and Chrome — so it must stay switchable: `AppDelegate.installHotKey` registers or
+  releases it live from the setting, and a failed `RegisterEventHotKey` (another app owns the
+  combination) is logged at `.notice`, category `hotkey`, instead of being ignored.
 - **Agent apps (LSUIElement) have no menu bar**, so Cmd+V/C/X/A don't reach text fields. We
   install a minimal Edit menu in `AppDelegate.installEditMenu()`. Don't remove it.
 - **`.transient` popovers don't auto-close for a background agent** (the window never becomes
   key). We add a global mouse-down monitor in `AppDelegate` to close on outside click. Keep it.
 - **The menu-bar label must redraw on data changes**, not just on a timer — `AppDelegate`
-  subscribes to `UsageStore`/`AuthModel` `objectWillChange` (Combine). Without this the pill is
-  stale/blank until the next 30 s tick. Also redraw via `effectiveAppearance` so light/dark
-  resolves correctly.
+  subscribes to `UsageStore`/`AuthModel`/`Settings`/`ChatGPTAuthModel` `objectWillChange`
+  (Combine, `AppDelegate+Label`). Without this the pill is stale/blank until the next 30 s label
+  tick (`labelTimer`; the usage itself is polled every 5 min). Also redraw via
+  `effectiveAppearance` (KVO on the status button + the theme notification) so light/dark
+  resolves correctly. The four publishers are merged and **coalesced** into one redraw on the
+  next run-loop turn (`scheduleLabelUpdate`), and `updateLabel` skips the rasterisation when
+  `MenuBarRenderKey` (what is drawn — the resolved `MenuBarContent` or battery figures — plus
+  mode, text size and appearance name) is unchanged: one usage refresh used to rasterise the
+  image ~9 times. Anything new the label draws must go into that key, or it won't redraw.
+  The backing scale is deliberately *not* in it: `MenuBarLabel.draw` rasterises every image at
+  1x **and** 2x, so moving the bar between displays stays sharp without a redraw.
 - **`resets_at` is an ISO-8601 string with microseconds** (`...59.398499+00:00`). Swift's
   `ISO8601DateFormatter` only handles milliseconds, so `ISODate` strips fractional seconds. The
   CLI's own doc comment wrongly calls it epoch seconds — the decoder accepts both, but real data
   is the string.
-- **Rate limiting (HTTP 429) is easy to hit** when iterating. `UsageStore` throttles to ≤1
-  call/30 s, backs off honoring `Retry-After`, and serves the on-disk cache. Don't poll more
-  aggressively.
+- **Rate limiting (HTTP 429) is easy to hit** when iterating. `UsageStore` polls every 5 min
+  (`refreshInterval` 300 s) and throttles every fetch — timer, popover-open, wake — to ≥ 30 s
+  apart (`minFetchInterval`, `PollGate`), backs off honoring `Retry-After`, and serves the
+  on-disk cache. Don't poll more aggressively.
+- **`PollGate` (core) is shared by `UsageStore`, `CodexLiveLimits` and `ApiSpendStore`:**
+  throttle, backoff (a missing or unusable `Retry-After` uses the store's own fallback — 120 s
+  Claude usage / API spend, 60 s Codex), one fetch at a time, and a **generation** that a
+  sign-out / key removal bumps so a fetch still in flight can't land its result afterwards.
+- **Claude OAuth scope is `user:profile` only** (`AuthEndpoints.scope`, least privilege — the
+  app only reads `/api/oauth/usage`). If the usage endpoint ever refuses a profile-only token,
+  add back `user:inference` and nothing else.
+- **Claude token rotation (`ClaudeTokenRotation`, core):** the refresh token rotates, so the
+  fresh tokens are the only valid grant. After a refresh `AccountStore` re-reads the item: still
+  the grant we renewed → save; **missing → signed out** (write nothing); a different stored
+  token (refreshed elsewhere, a new sign-in) → it wins; unreadable, or a failed write → keep
+  the fresh tokens in memory and retry the write later, only over the token the item still
+  holds.
 - **OAuth loopback redirect** (`http://localhost:<port>/callback`) is what enables the one-click
   login (`LoopbackCallbackServer`). The manual paste flow uses the hosted callback instead.
   The server binds **127.0.0.1 only** (an `NWListener` without `requiredLocalEndpoint` listens
@@ -602,7 +705,10 @@ CodeQL runs on `main` weekly as an advisory scan (Security tab).
   container** (`NSCocoaError 257 / EPERM`) — true for both raw files and `UserDefaults(suiteName:)`.
   The app can't be sandboxed (it needs libproc + `~/.claude` access), so the snapshot is delivered
   into the **widget's own container** (`~/Library/Containers/<widgetID>/Data/Documents/snapshot.json`),
-  which the widget always reads. See `SessionMonitor.widgetInboxURL()`.
+  which the widget always reads. See `SessionMonitor.widgetInboxURL()`. Nothing uses an App
+  Group any more, so neither target carries `com.apple.security.application-groups` — don't
+  add it back "for sharing": it can't share anything here, and it is what pulled a
+  provisioning profile into the signing.
 - **Widget supported sizes are cached by `chronod`.** After changing `.supportedFamilies`, a plain
   reinstall won't show new sizes — re-register the appex (`pluginkit -r` then `-a`), `killall
   chronod`, and remove/re-add the widget.

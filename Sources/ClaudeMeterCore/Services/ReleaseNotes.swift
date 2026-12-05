@@ -24,7 +24,6 @@ public struct ReleaseNotes: Equatable, Sendable {
     }
 
     public var isEmpty: Bool { sections.isEmpty }
-    public var allItems: [String] { sections.flatMap(\.items) }
 
     private static let droppedSections: Set<String> = ["new contributors"]
 

@@ -12,7 +12,7 @@ struct CodexScannerTests {
         func liveCodexProcesses() -> [LiveProcess] { codex }
     }
 
-    /// Line indices stand in for byte offsets: `chunk(from: n)` returns the lines after index n.
+    /// Line indices stand in for byte offsets: reading from n delivers the lines after index n.
     private final class FakeSource: CodexTranscriptDiscovering, @unchecked Sendable {
         var refs: [TranscriptRef]
         var linesByID: [String: [String]]
@@ -26,14 +26,16 @@ struct CodexScannerTests {
         }
 
         func discover() -> [TranscriptRef] { refs }
-        func lines(of ref: TranscriptRef) -> [String] { linesByID[ref.id] ?? [] }
         func importedIDs() -> Set<String> { imported }
-        func chunk(of ref: TranscriptRef, fromByteOffset offset: Int64) -> TranscriptChunk? {
+        func readLines(of ref: TranscriptRef, fromByteOffset offset: Int64, _ body: (Data) -> Void) -> Int64? {
             chunkCalls[ref.id, default: []].append(offset)
             guard !failingIDs.contains(ref.id) else { return nil }
             let all = linesByID[ref.id] ?? []
             guard offset <= Int64(all.count) else { return nil }
-            return TranscriptChunk(lines: Array(all.dropFirst(Int(offset))), endOffset: Int64(all.count))
+            for line in all.dropFirst(Int(offset)) {
+                body(Data(line.utf8))
+            }
+            return Int64(all.count)
         }
     }
 

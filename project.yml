@@ -21,7 +21,10 @@ settings:
     SWIFT_VERSION: "5.0"
     # Fallback for local builds only. Releases take the version from the git tag
     # (vMM.mm.pp) and the build number from the workflow run — see docs/release.md.
-    MARKETING_VERSION: "01.02.00"
+    # Kept above any real release, so a dev build is never offered an "update" back to
+    # the published version (and chronod sees a new version); override with
+    # MARKETING_VERSION=… ./build.sh to exercise the updater.
+    MARKETING_VERSION: "99.00.00"
     CURRENT_PROJECT_VERSION: "2"
     CODE_SIGN_STYLE: Automatic
 

@@ -40,9 +40,6 @@ struct CodexSection: View {
     @EnvironmentObject private var settings: Settings
     @EnvironmentObject private var chatGPT: ChatGPTAuthModel
     @Environment(\.textScale) private var scale
-    /// The window (id + reset moment) a reminder was scheduled for, so a second click
-    /// neither schedules twice nor leaves the user guessing.
-    @State private var remindedKey: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: scale.pt(10)) {
@@ -63,12 +60,12 @@ struct CodexSection: View {
                         footnote: CodexDisplay.staleResetNote(window.bucket, now: now, style: settings.clockStyle),
                     )
                 }
-                let insights = monitor.codexInsights
                 UsageInsightsView(
-                    snapshot: limits, history: insights.history, burn: insights.burn,
-                    paceRatio: insights.paceRatio, now: now, tint: Color(tool: .codex),
+                    snapshot: limits, insights: monitor.codexInsights, now: now, tint: Color(tool: .codex),
                 )
-                cooldownBox(limits)
+                if let window = limits.blockingWindow {
+                    CooldownBox(tool: .codex, window: window, now: now, onRemind: onRemind)
+                }
             } else {
                 Text("Fetching live Codex limits…")
                     .font(scale.font(11)).foregroundColor(.secondary)
@@ -83,31 +80,5 @@ struct CodexSection: View {
 
     private var isFreshLive: Bool {
         CodexLimitSource.isFreshLive(monitor.codexLiveReading, shown: monitor.codexReading, now: now)
-    }
-
-    /// Mirrors Claude's cooling-down box, with the reminder namespaced to Codex.
-    @ViewBuilder private func cooldownBox(_ limits: UsageSnapshot) -> some View {
-        if let window = limits.blockingWindow, let reset = window.bucket.timeUntilReset(now: now) {
-            VStack(alignment: .leading, spacing: scale.pt(6)) {
-                Text("Codex is cooling down")
-                    .font(scale.font(12, weight: .semibold))
-                Text("Codex's \(window.phrase) is used up — resets in \(Formatting.countdown(reset)).")
-                    .font(scale.font(11)).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                let key = "\(window.id)|\(window.bucket.resetsAt?.timeIntervalSince1970 ?? 0)"
-                if remindedKey == key {
-                    Label("Reminder set", systemImage: "checkmark")
-                        .font(scale.font(11)).foregroundColor(.secondary)
-                } else {
-                    Button("Remind me when it resets") {
-                        onRemind(window)
-                        remindedKey = key
-                    }
-                    .font(scale.font(11))
-                }
-            }
-            .padding(scale.pt(8))
-            .background(RoundedRectangle(cornerRadius: scale.pt(8)).fill(Color(tool: .codex).opacity(0.12)))
-        }
     }
 }

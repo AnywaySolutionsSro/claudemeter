@@ -38,13 +38,20 @@ struct SettingsView: View {
                 Picker("Menu-bar style", selection: $settings.displayMode) {
                     ForEach(DisplayMode.allCases) { Text($0.title).tag($0) }
                 }
+                // With Codex's limits in the menu bar it is always the battery (one or two
+                // tools), so the style would change nothing.
+                .disabled(menuBarShowsCodex)
+                if menuBarShowsCodex {
+                    Text("With Codex connected, the menu bar always shows the battery.")
+                        .font(scale.font(10)).foregroundStyle(.secondary)
+                }
                 Picker("Text size", selection: $settings.textScale) {
                     ForEach(TextScale.allCases) { Text($0.title).tag($0) }
                 }
                 Picker("Time format", selection: $settings.clockStyle) {
                     ForEach(ClockStyle.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                if codexPresent || chatGPT.isSignedIn {
+                if codexAvailable {
                     toolToggle(.claude, isOn: $settings.showClaude)
                     toolToggle(.codex, isOn: $settings.showCodex)
                 }
@@ -71,7 +78,7 @@ struct SettingsView: View {
                 }
             }
 
-            if codexPresent || chatGPT.isSignedIn {
+            if codexAvailable {
                 Section(header: sectionHeader("Codex account", "circle.hexagongrid.fill", Color(tool: .codex))) {
                     ChatGPTSettingsSection(chatGPT: chatGPT)
                 }
@@ -86,7 +93,10 @@ struct SettingsView: View {
             }
 
             Section {
-                Label("Toggle the usage window anytime with ⌥⌘U.", systemImage: "command")
+                Toggle(isOn: $settings.globalHotKeyEnabled) {
+                    Label("Toggle the usage window with ⌥⌘U", systemImage: "command")
+                }
+                Text("Works in every app; switch it off if you use ⌥⌘U elsewhere (View Source in Safari and Chrome).")
                     .font(scale.font(10)).foregroundStyle(.secondary)
             }
         }
@@ -201,6 +211,18 @@ struct SettingsView: View {
 
     // MARK: - Helpers
 
+    /// Codex is on this Mac or signed in: its toggles and account group appear.
+    private var codexAvailable: Bool {
+        Settings.codexAvailable(present: codexPresent, connected: chatGPT.isSignedIn)
+    }
+
+    /// The menu bar draws Codex's battery (alone or split with Claude's), whatever the style.
+    private var menuBarShowsCodex: Bool {
+        settings.toolVisibility(codexPresent: codexPresent, codexConnected: chatGPT.isSignedIn)
+            .limitTools(claudeSignedIn: auth.isSignedIn, codexConnected: chatGPT.isSignedIn)
+            .contains(.codex)
+    }
+
     /// "Show Claude" / "Show Codex": a hidden tool leaves the dropdown, menu bar, widget,
     /// alerts and auto-resume. The last one still on can't be switched off.
     private func toolToggle(_ tool: AgentTool, isOn: Binding<Bool>) -> some View {
@@ -216,7 +238,7 @@ struct SettingsView: View {
     /// "Account" for a Claude-only user, exactly as before; once Codex has its own account
     /// group, both say whose account they are.
     private var claudeAccountHeader: some View {
-        codexPresent || chatGPT.isSignedIn
+        codexAvailable
             ? sectionHeader("Claude account", "person.crop.circle.fill", Color(tool: .claude))
             : sectionHeader("Account", "person.crop.circle.fill", .blue)
     }

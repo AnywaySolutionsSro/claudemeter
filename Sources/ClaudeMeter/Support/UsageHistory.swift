@@ -1,20 +1,20 @@
 import ClaudeMeterCore
 import Foundation
+import os
 
 /// Persists a rolling window of Claude `UsageSample`s to `history.json`, powering
 /// burn-rate, sparklines, averages, and weekly stats across launches.
 enum UsageHistory {
-    private static let maxSamples = 4000 // ~2 weeks at 5-minute polling
     private static let file = SampleHistoryFile(name: "history.json")
 
     static func load() -> [UsageSample] { file.load() }
 
-    /// Append a sample, trim to the cap, persist, and return the new history.
-    static func append(_ sample: UsageSample, to existing: [UsageSample]) -> [UsageSample] {
-        var all = existing
-        all.append(sample)
-        if all.count > maxSamples { all.removeFirst(all.count - maxSamples) }
-        file.save(all)
+    /// Record a reading under `SampleHistory`'s rule (an unchanged figure at most every
+    /// 5 min), persisting only when it was recorded; returns the new history.
+    static func record(_ sample: UsageSample, to existing: [UsageSample]) -> [UsageSample] {
+        let all = SampleHistory.recording(sample, to: existing)
+        guard all.last != existing.last else { return existing }
+        HistoryWriter.save(all, to: file)
         return all
     }
 
@@ -33,14 +33,28 @@ enum CodexUsageHistory {
     /// Append the samples `CodexHistory` chose, persisting only when there are any.
     static func append(_ samples: [UsageSample], to existing: [UsageSample]) -> [UsageSample] {
         guard !samples.isEmpty else { return existing }
-        let all = CodexHistory.appending(samples, to: existing)
-        file.save(all)
+        let all = SampleHistory.appending(samples, to: existing)
+        HistoryWriter.save(all, to: file)
         return all
     }
 
     /// Persist `samples` as the whole history (a backfill) and return them.
     static func replace(with samples: [UsageSample]) -> [UsageSample] {
-        file.save(samples)
+        HistoryWriter.save(samples, to: file)
         return samples
+    }
+}
+
+/// Saves a history file and logs a failed write (the in-memory history stays good,
+/// and the next successful write catches the file up).
+private enum HistoryWriter {
+    private static let log = Logger(subsystem: "com.jakubzak.claudemeter", category: "history")
+
+    static func save(_ samples: [UsageSample], to file: SampleHistoryFile) {
+        do {
+            try file.save(samples)
+        } catch {
+            log.error("\(file.name, privacy: .public): write failed — \(String(describing: error), privacy: .public)")
+        }
     }
 }

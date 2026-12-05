@@ -19,9 +19,8 @@ final class CodexLiveLimits: ObservableObject {
 
     private let client: ChatGPTUsageClient
     private var timer: Timer?
-    private var lastAttempt: Date?
-    private var backoffUntil: Date?
-    private var isLoading = false
+    /// Throttle, backoff, in-flight and sign-out generation (`PollGate`).
+    private var gate: PollGate
     /// After the usage endpoint refuses a freshly refreshed token. The login is kept:
     /// only a dead refresh grant signs out (`ChatGPTAccountStore`).
     private static let refusedBackoff: TimeInterval = 10 * 60
@@ -30,6 +29,7 @@ final class CodexLiveLimits: ObservableObject {
         self.client = client
         self.pollInterval = pollInterval
         self.minFetchInterval = minFetchInterval
+        gate = PollGate(minInterval: minFetchInterval)
     }
 
     func start() {
@@ -47,43 +47,53 @@ final class CodexLiveLimits: ObservableObject {
         timer = nil
     }
 
-    /// Signed out: forget the reading so only transcripts feed Codex again.
+    /// Signed out: forget the reading so only transcripts feed Codex again. A fetch
+    /// still in flight is orphaned (`PollGate.reset`), so it can't bring it back.
     func clear() {
         stop()
+        gate.reset()
         reading = nil
         statusNote = nil
-        lastAttempt = nil
-        backoffUntil = nil
     }
 
     func refresh() async {
         let now = Date()
-        if let backoffUntil, now < backoffUntil { return }
-        if let lastAttempt, now.timeIntervalSince(lastAttempt) < minFetchInterval { return }
-        guard !isLoading else { return }
-        isLoading = true
-        lastAttempt = now
-        defer { isLoading = false }
-
+        guard gate.allows(now: now) else { return }
+        let ticket = gate.begin(now: now)
+        let result: Result<CodexLimitReading, Error>
         do {
-            let fresh = try await client.fetch(now: now)
+            result = try await .success(client.fetch(now: now))
+        } catch {
+            result = .failure(error)
+        }
+        guard gate.end(ticket) else { return }
+        switch result {
+        case let .success(fresh):
             reading = fresh
             statusNote = nil
-            backoffUntil = nil
+            gate.succeeded()
             onReading?()
-        } catch let ChatGPTError.rateLimited(retryAfter) {
-            backoffUntil = Date().addingTimeInterval(RetryAfter.clamped(retryAfter))
+        case let .failure(error):
+            handle(error)
+        }
+    }
+
+    private func handle(_ error: Error) {
+        switch error {
+        case let ChatGPTError.rateLimited(retryAfter):
+            gate.backOff(retryAfter: retryAfter, now: Date())
             note(ChatGPTError.rateLimited(retryAfter: retryAfter))
-        } catch ChatGPTError.superseded {
+        case ChatGPTError.superseded:
             // A newer grant took over mid-refresh; the next poll uses it. Not an error.
-        } catch ChatGPTError.notSignedIn, ChatGPTError.sessionExpired {
+            break
+        case ChatGPTError.notSignedIn, ChatGPTError.sessionExpired:
             // Signed out (the store already dropped a dead grant and told the auth model).
             clear()
-        } catch ChatGPTError.tokenRefused {
+        case ChatGPTError.tokenRefused:
             ChatGPTAccountStore.log.notice("chatgpt: usage endpoint refused token — backing off 10 min")
-            backoffUntil = Date().addingTimeInterval(Self.refusedBackoff)
+            gate.backOff(for: Self.refusedBackoff, now: Date())
             statusNote = ChatGPTError.tokenRefused.errorDescription
-        } catch {
+        default:
             note(error)
         }
     }

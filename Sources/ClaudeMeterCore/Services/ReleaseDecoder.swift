@@ -19,7 +19,7 @@ public struct ReleaseDecoder: Sendable {
             (root["prerelease"] as? Bool) != true,
             let tag = root["tag_name"] as? String,
             let version = AppVersion(tag),
-            let pageURL = (root["html_url"] as? String).flatMap(URL.init(string:)),
+            let pageURL = (root["html_url"] as? String).flatMap(Self.releasePage),
             let assets = root["assets"] as? [Any]
         else {
             return nil
@@ -47,5 +47,20 @@ public struct ReleaseDecoder: Sendable {
             notes: (root["body"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             publishedAt: (root["published_at"] as? String).flatMap(ISODate.parse),
         )
+    }
+
+    /// Hosts a release page may live on. The page is opened in the browser on a click
+    /// ("Release notes", "Download manually"), so anything else — another host, plain
+    /// HTTP, a `file:` URL — is refused rather than handed to `NSWorkspace`.
+    static let releasePageHosts: Set<String> = ["github.com", "www.github.com"]
+
+    static func releasePage(_ string: String) -> URL? {
+        guard let components = URLComponents(string: string),
+              components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased(), releasePageHosts.contains(host),
+              components.user == nil, components.password == nil,
+              let url = components.url
+        else { return nil }
+        return url
     }
 }

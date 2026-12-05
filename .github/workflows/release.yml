@@ -156,8 +156,23 @@ jobs:
           sudo xcode-select -s "$xcode"
           xcodebuild -version
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (pinned, checksum-verified)
+        env:
+          XCODEGEN_VERSION: 2.49.0
+          # GitHub's published digest of the release's xcodegen.zip. Bump together,
+          # and keep ci.yml, release.yml and codeql.yml in step.
+          XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/xcodegen-$XCODEGEN_VERSION"
+          mkdir -p "$dest"
+          curl -fsSL -o "$dest/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          echo "${XCODEGEN_SHA256}  $dest/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$dest/xcodegen.zip" -d "$dest"
+          # Runs in place: the binary finds its presets in ../share/xcodegen.
+          "$dest/xcodegen/bin/xcodegen" --version
+          echo "$dest/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Import Developer ID certificate into a temporary keychain
         env:

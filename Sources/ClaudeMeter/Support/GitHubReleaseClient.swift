@@ -86,8 +86,8 @@ struct GitHubReleaseClient: Sendable {
             : Int64(expectedSize ?? 0)
         // Bound the write before the first byte lands: a hostile or broken release
         // must not be able to fill the disk or feed a zip bomb to `ditto`. The
-        // ceiling is absolute — the release JSON's `size` can lag a re-uploaded
-        // asset, and a mismatch there is the checksum's job to catch, not this.
+        // ceiling is absolute here; the announced size is enforced once the stream
+        // ends (below), where a mismatch can be told apart as short or long.
         let limit = Self.maxArchiveBytes
         guard total <= limit else { throw UpdateError.archiveTooLarge }
 
@@ -117,7 +117,11 @@ struct GitHubReleaseClient: Sendable {
         } catch {
             throw UpdateError.network(error.localizedDescription)
         }
-        if total > 0, received != total { throw UpdateError.downloadTruncated }
+        // `total` is `Content-Length`, else the release JSON's `size`. A body that
+        // differs from what was announced is not the asset; the checksum would refuse
+        // it too, but this says *why* in the banner.
+        if total > 0, received < total { throw UpdateError.downloadTruncated }
+        if total > 0, received > total { throw UpdateError.archiveTooLarge }
         progress(1)
     }
 

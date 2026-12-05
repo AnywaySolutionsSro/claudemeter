@@ -7,18 +7,10 @@ enum MenuBarLabel {
     /// Claude brand orange, from the shared `ToolPalette`.
     static let claudeOrange = NSColor(tool: .claude)
 
-    static func image(
-        mode: DisplayMode,
-        signedIn: Bool,
-        snapshot: UsageSnapshot?,
-        burn: BurnEstimate?,
-        errorMessage: String?,
-        now: Date,
-        scale: TextScale,
-    ) -> NSImage {
+    /// Draws Claude's label from its resolved content (`content(mode:…)`), so a caller can
+    /// compare what would be drawn before paying for the rasterisation.
+    static func image(content: MenuBarContent, scale: TextScale) -> NSImage {
         let (font, verticalPadding) = metrics(for: scale)
-        let content = content(mode: mode, signedIn: signedIn, bucket: snapshot?.primary, burn: burn,
-                              errorMessage: errorMessage, now: now)
         switch content {
         case .signIn:
             return pill(text: "Sign in", textColor: .labelColor, borderColor: claudeOrange,
@@ -239,11 +231,32 @@ enum MenuBarLabel {
         }
     }
 
+    /// Pixel densities every label is rasterised at. macOS displays are 1x or 2x.
+    private static let backingScales: [CGFloat] = [1, 2]
+
+    /// One bitmap per backing scale, so whichever display the menu bar is on picks the
+    /// sharp one by itself. `lockFocus` drew a single bitmap at the scale of the screen
+    /// that happened to be main, and `MenuBarRenderKey` skips redraws while the figures
+    /// hold — so moving to a Retina display left a blurry label until a figure changed.
+    /// The caller's `performAsCurrentDrawingAppearance` applies to every pass.
     static func draw(width: CGFloat, height: CGFloat, _ body: () -> Void) -> NSImage {
-        let image = NSImage(size: NSSize(width: width, height: height))
-        image.lockFocus()
-        body()
-        image.unlockFocus()
+        let size = NSSize(width: width, height: height)
+        let image = NSImage(size: size)
+        for scale in backingScales {
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(ceil(width * scale)), pixelsHigh: Int(ceil(height * scale)),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0,
+            ) else { continue }
+            rep.size = size // points; the context scales drawing to the rep's pixels
+            guard let context = NSGraphicsContext(bitmapImageRep: rep) else { continue }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            body()
+            context.flushGraphics()
+            NSGraphicsContext.restoreGraphicsState()
+            image.addRepresentation(rep)
+        }
         image.isTemplate = false
         return image
     }
