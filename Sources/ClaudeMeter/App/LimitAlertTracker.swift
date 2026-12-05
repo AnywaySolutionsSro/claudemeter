@@ -1,12 +1,13 @@
 import ClaudeMeterCore
 import Foundation
 
-/// Turns consecutive limit readings of one tool into notifications.
+/// Turns consecutive limit readings of one tool into notifications — Claude's and
+/// Codex's alike.
 ///
-/// Claude's alerts still flow through `UsageStore.onEvents`; this serves tools whose
-/// limits arrive as plain snapshots (Codex). Each tool keeps its own baseline, and the
-/// first reading of a run seeds it silently — a launch at already-high usage, or a
-/// days-old reading, must not read as a crossing.
+/// Each tool keeps its own baseline, and the first reading of a run seeds it silently:
+/// a launch at already-high usage, or a days-old reading, must not read as a crossing.
+/// It must therefore only ever be fed live readings (Claude: `UsageStore.onLiveReading`,
+/// never the launch-time cache); a sign-out or a hidden Codex resets the baseline.
 @MainActor
 final class LimitAlertTracker {
     private let settings: Settings
@@ -21,11 +22,16 @@ final class LimitAlertTracker {
         self.codexPresent = codexPresent
     }
 
-    func ingest(tool: AgentTool, snapshot: UsageSnapshot, now: Date) {
+    /// Advances `tool`'s baseline to `snapshot` and notifies what changed since the
+    /// last reading — when that tool's alerts are on and `notify` (false while Claude is
+    /// hidden). Returns the events either way, for the low-usage Shortcut.
+    @discardableResult
+    func ingest(tool: AgentTool, snapshot: UsageSnapshot, now: Date, notify: Bool = true) -> [LimitEvent] {
         let baseline = previous[tool]
         previous[tool] = snapshot
-        guard isEnabled(tool) else { return }
-        for event in LimitEvents.detect(previous: baseline, current: snapshot, now: now) {
+        let events = LimitEvents.detect(previous: baseline, current: snapshot, now: now)
+        guard notify, isEnabled(tool) else { return events }
+        for event in events {
             switch event {
             case let .reset(window):
                 notifications.notifyRefill(window, tool: tool, codexPresent: codexPresent())
@@ -35,9 +41,10 @@ final class LimitAlertTracker {
                 )
             }
         }
+        return events
     }
 
-    /// Forget `tool`'s baseline, so its next reading seeds silently (a hidden tool).
+    /// Forget `tool`'s baseline, so its next reading seeds silently (sign-out, a hidden tool).
     func resetBaseline(tool: AgentTool) {
         previous[tool] = nil
     }

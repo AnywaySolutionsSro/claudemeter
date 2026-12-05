@@ -2,13 +2,6 @@ import ClaudeMeterCore
 import Foundation
 import SwiftUI
 
-/// Events worth reacting to (notifications, Shortcut hooks), emitted on each refresh.
-enum UsageEvent {
-    case crossedThreshold(Double, window: LimitWindow, etaToReset: TimeInterval?)
-    case reset(LimitWindow)
-    case extraUsage(ExtraUsageAlert, ExtraUsage)
-}
-
 /// Observable view-model that polls the usage API and publishes the latest snapshot plus
 /// derived state (history, burn rate, pace). Throttle (≤ 1 call / 30 s), `Retry-After`
 /// backoff and the sign-out generation are `PollGate`'s; the last good body is cached on
@@ -28,9 +21,14 @@ final class UsageStore: ObservableObject {
     @Published private(set) var insights: UsageInsights = .empty
     private var history: [UsageSample] = []
 
-    /// Fired once per refresh with every threshold crossing and reset detected in it, so
-    /// the app can notify / run Shortcuts — and collapse several crossings into one.
-    var onEvents: (([UsageEvent]) -> Void)?
+    /// Fired with every **live** reading (never the launch-time cache), for the limit
+    /// alerts (`LimitAlertTracker`). `isFirst` marks the first live reading since launch
+    /// or sign-out: the alerts re-seed from it silently, so a launch at already-high
+    /// usage, or a days-old cache, never reads as a crossing.
+    var onLiveReading: ((_ snapshot: UsageSnapshot, _ now: Date, _ isFirst: Bool) -> Void)?
+
+    /// Fired with the extra-usage alerts a reading crossed, and the reading itself.
+    var onExtraUsageAlerts: (([ExtraUsageAlert], ExtraUsage) -> Void)?
 
     /// Fired when the OAuth session is irrecoverably dead (refresh token rejected, or the API
     /// keeps 401-ing a fresh token). The app flips to the signed-out UI instead of silently
@@ -43,8 +41,9 @@ final class UsageStore: ObservableObject {
     private let client: UsageClient
     private let decoder = UsageResponseDecoder()
     private var timer: Timer?
-    /// Events only fire once we've seen a live reading this session, so the (possibly stale)
-    /// on-disk cache never triggers spurious notifications on launch.
+    /// Whether a live reading has landed since launch / sign-out. Until one has, the
+    /// (possibly stale) on-disk cache is no baseline for alerts (`onLiveReading`'s
+    /// `isFirst`) or, past 5 h, for refill detection.
     private var hasLiveBaseline = false
     /// Consecutive auth-fatal refresh outcomes. A lone 401/403 on the undocumented endpoints
     /// can be a transient server flake, so the session is only declared dead — signing the
@@ -132,7 +131,6 @@ final class UsageStore: ObservableObject {
     private func apply(_ reading: UsageClient.Reading, now: Date) {
         let fresh = reading.snapshot
         ResponseCache.write(reading.body)
-        let previous = snapshot
         snapshot = fresh
         lastUpdated = Date()
         errorMessage = nil
@@ -145,9 +143,7 @@ final class UsageStore: ObservableObject {
         }
         recompute(now: now)
         detectExtraUsage(current: fresh)
-        if hasLiveBaseline {
-            detectEvents(previous: previous, current: fresh, now: now)
-        }
+        onLiveReading?(fresh, now, !hasLiveBaseline)
         hasLiveBaseline = true
     }
 
@@ -181,18 +177,6 @@ final class UsageStore: ObservableObject {
         insights = UsageInsights.compute(history: history, now: now)
     }
 
-    /// Emit threshold/reset events — only once a real prior reading exists (so a cold launch
-    /// at already-high usage doesn't fire spurious nudges).
-    private func detectEvents(previous: UsageSnapshot?, current: UsageSnapshot, now: Date) {
-        let events: [UsageEvent] = LimitEvents.detect(previous: previous, current: current, now: now).map { event in
-            switch event {
-            case let .reset(window): .reset(window)
-            case let .crossed(threshold, window, eta): .crossedThreshold(threshold, window: window, etaToReset: eta)
-            }
-        }
-        if !events.isEmpty { onEvents?(events) }
-    }
-
     /// Extra-usage threshold alerts.
     ///
     /// The state carries its own baseline — the last reading that parsed — rather than
@@ -205,7 +189,7 @@ final class UsageStore: ObservableObject {
         let outcome = ExtraUsageAlerts.advance(extraUsageState, with: current.extraUsage)
         extraUsageState = outcome.state
         guard let usage = current.extraUsage, !outcome.fire.isEmpty else { return }
-        onEvents?(outcome.fire.map { .extraUsage($0, usage) })
+        onExtraUsageAlerts?(outcome.fire, usage)
     }
 
     private func present(_ message: String) {

@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let account = AccountStore()
     let settings = Settings()
     let notifications = NotificationManager()
-    /// Codex's limit alerts (Claude's flow through `UsageStore.onEvents`).
+    /// Claude's and Codex's limit alerts (`AppDelegate+Alerts`).
     lazy var limitAlerts = LimitAlertTracker(
         settings: settings, notifications: notifications,
         codexPresent: { [weak self] in self?.sessionMonitor.codexPresent ?? false },
@@ -85,9 +85,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         auth.onSignedOut = { [weak self] in
             self?.store.clear()
             self?.autoResume.resetBaseline()
+            self?.limitAlerts.resetBaseline(tool: .claude)
             self?.updateLabel()
         }
-        store.onEvents = { [weak self] in self?.handle($0) }
+        installClaudeAlerts(store)
         store.onAuthExpired = { [weak self] in self?.auth.sessionExpired() }
 
         // Redraw the bar on usage/auth/settings changes (e.g. async refresh, mode switch).
@@ -248,20 +249,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         case .notRunning:
             break // try again on a later launch or when a session is first armed
         }
-    }
-
-    /// Every window reports only its highest crossing, but two windows can cross in the
-    /// same poll, and the Shortcut must still run once. A model window doesn't run it:
-    /// other models keep working, so the account isn't running low.
-    private func handle(_ events: [UsageEvent]) {
-        events.forEach(handle)
-        let runningLow = events.contains { event in
-            if case let .crossedThreshold(threshold, window, _) = event {
-                return threshold >= 90 && window.kind != .model
-            }
-            return false
-        }
-        if runningLow { ShortcutRunner.run(settings.lowUsageShortcut) }
     }
 
     /// "Install on next restart": the swap happens here, on the way out (Quit, logout,
