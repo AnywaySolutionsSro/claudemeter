@@ -12,8 +12,16 @@ public struct UsageBucket: Equatable, Sendable {
 
     public init(utilization: Double, resetsAt: Date?, status: String? = nil) {
         self.utilization = max(0, min(100, utilization))
-        self.resetsAt = resetsAt
+        self.resetsAt = resetsAt.flatMap(UsageBucket.plausible)
         self.status = status
+    }
+
+    /// Reset moments outside 1970…2286 are garbled server values: kept, they would
+    /// trap the countdown's `Int(_:)` conversion on every redraw. Read as "no reset".
+    static let resetRange: ClosedRange<TimeInterval> = 0 ... 10_000_000_000
+
+    private static func plausible(_ date: Date) -> Date? {
+        resetRange.contains(date.timeIntervalSince1970) ? date : nil
     }
 
     /// Percentage of the window already used (0...100).

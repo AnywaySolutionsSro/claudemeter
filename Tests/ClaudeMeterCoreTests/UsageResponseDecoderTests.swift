@@ -107,4 +107,19 @@ final class UsageResponseDecoderTests: XCTestCase {
         let snap = try decoder.decode(json, fetchedAt: fetchedAt)
         XCTAssertEqual(snap.mostConstrained?.utilization, 72)
     }
+
+    /// An absurd epoch `resets_at` would trap the countdown's `Int(_:)` conversion on
+    /// every redraw; it reads as "no reset time" instead.
+    func testAbsurdEpochResetIsDropped() throws {
+        let json = Data(#"{ "five_hour": { "utilization": 10, "resets_at": 1e300 } }"#.utf8)
+        let snap = try decoder.decode(json, fetchedAt: fetchedAt)
+        XCTAssertEqual(snap.fiveHour?.utilization, 10)
+        XCTAssertNil(snap.fiveHour?.resetsAt)
+    }
+
+    func testAbsurdResetIsDroppedFromAnyBucket() {
+        let bucket = UsageBucket(utilization: 5, resetsAt: Date(timeIntervalSince1970: -1e200))
+        XCTAssertNil(bucket.resetsAt)
+        XCTAssertNotNil(UsageBucket(utilization: 5, resetsAt: fetchedAt).resetsAt)
+    }
 }

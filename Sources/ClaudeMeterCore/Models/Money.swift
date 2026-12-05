@@ -49,12 +49,24 @@ public struct Money: Equatable, Sendable, Codable {
     /// `decimal_places`), where the amount arrives as a JSON float.
     public init?(minorUnits: Any?, currency: Any?, exponent: Any?) {
         guard
-            let amount = (minorUnits as? NSNumber)?.doubleValue, amount.isFinite,
+            let amount = (minorUnits as? NSNumber).flatMap({ Money.minorUnits($0.doubleValue) }),
             let code = (currency as? String)?.trimmingCharacters(in: .whitespaces), !code.isEmpty,
             let places = (exponent as? NSNumber)?.intValue, Money.exponentRange.contains(places)
         else {
             return nil
         }
-        self.init(amountMinor: Int(amount.rounded()), currency: code, exponent: places)
+        self.init(amountMinor: amount, currency: code, exponent: places)
+    }
+
+    /// Generous bound on a minor-unit amount (±10¹⁵, i.e. ten trillion euros): far past
+    /// any real spend, well inside `Int`, and exactly representable as a `Double`.
+    private static let amountRange: ClosedRange<Double> = -1e15 ... 1e15
+
+    /// The amount rounded to whole minor units, or `nil` when it is not finite or out
+    /// of range. `Int(_:)` traps on a finite out-of-range double (`1e19`), which —
+    /// since the cached body is decoded at every launch — would be a crash loop.
+    private static func minorUnits(_ amount: Double) -> Int? {
+        guard amount.isFinite, amountRange.contains(amount) else { return nil }
+        return Int(exactly: amount.rounded())
     }
 }
