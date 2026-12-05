@@ -1,3 +1,4 @@
+import ClaudeMeterCore
 import SwiftUI
 
 /// A minimal line chart of values (percent), oldest → newest, from 0 at the bottom to

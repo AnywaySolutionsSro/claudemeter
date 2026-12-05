@@ -1,5 +1,6 @@
 import AppKit
 import ClaudeMeterCore
+import Combine
 import SwiftUI
 
 /// The dropdown shown when the menu-bar item is clicked.
