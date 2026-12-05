@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         settings: settings, notifications: notifications,
         codexPresent: { [weak self] in self?.sessionMonitor.codexPresent ?? false },
     )
-    private let hotKey = HotKey()
+    let hotKey = HotKey()
     private lazy var store = UsageStore(client: UsageClient(account: account))
     private lazy var auth = AuthModel(account: account)
     /// Claude's sign-in, for the extensions in other files (`auth` stays private).
@@ -99,8 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 .store(in: &cancellables)
         }
 
-        hotKey.onActivate = { [weak self] in self?.togglePopover() }
-        hotKey.register()
+        installHotKey()
 
         if auth.isSignedIn { store.start() }
 
@@ -316,7 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: - Popover
 
-    @objc private func togglePopover() {
+    @objc func togglePopover() {
         if popover.isShown { closePopover() } else { openPopover() }
     }
 

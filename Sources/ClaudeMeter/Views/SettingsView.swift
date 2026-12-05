@@ -86,7 +86,10 @@ struct SettingsView: View {
             }
 
             Section {
-                Label("Toggle the usage window anytime with ⌥⌘U.", systemImage: "command")
+                Toggle(isOn: $settings.globalHotKeyEnabled) {
+                    Label("Toggle the usage window with ⌥⌘U", systemImage: "command")
+                }
+                Text("Works in every app; switch it off if you use ⌥⌘U elsewhere (View Source in Safari and Chrome).")
                     .font(scale.font(10)).foregroundStyle(.secondary)
             }
         }

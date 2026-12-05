@@ -44,6 +44,12 @@ final class Settings: ObservableObject {
         didSet { defaults.set(extraUsageNotificationsEnabled, forKey: Keys.extraUsageNotificationsEnabled) }
     }
 
+    /// The global ⌥⌘U shortcut that toggles the dropdown. On by default; off frees the
+    /// combination for other apps (it is View Source in Safari and Chrome).
+    @Published var globalHotKeyEnabled: Bool {
+        didSet { defaults.set(globalHotKeyEnabled, forKey: Keys.globalHotKeyEnabled) }
+    }
+
     @Published var lowUsageShortcut: String {
         didSet { defaults.set(lowUsageShortcut, forKey: Keys.lowUsageShortcut) }
     }
@@ -102,6 +108,7 @@ final class Settings: ObservableObject {
         self.showCodex = defaults.object(forKey: Keys.showCodex) as? Bool ?? true
         self.extraUsageNotificationsEnabled =
             defaults.object(forKey: Keys.extraUsageNotificationsEnabled) as? Bool ?? true
+        self.globalHotKeyEnabled = defaults.object(forKey: Keys.globalHotKeyEnabled) as? Bool ?? true
         self.lowUsageShortcut = defaults.string(forKey: Keys.lowUsageShortcut) ?? ""
         // Master switch defaults OFF for fresh installs: enabling it in Settings is
         // the deliberate opt-in that also surfaces the iTerm2 Automation consent
@@ -126,6 +133,7 @@ final class Settings: ObservableObject {
         static let extraUsageNotificationsEnabled = "extraUsageNotificationsEnabled"
         static let showClaude = "showClaude"
         static let showCodex = "showCodex"
+        static let globalHotKeyEnabled = "globalHotKeyEnabled"
         static let lowUsageShortcut = "lowUsageShortcut"
         static let autoResumeEnabled = "autoResumeEnabled"
         static let autoResumeContinueText = "autoResumeContinueText"

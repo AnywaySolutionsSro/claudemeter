@@ -583,6 +583,11 @@ CodeQL runs on `main` weekly as an advisory scan (Security tab).
   signature; an ad-hoc signature changes each build, so `./build.sh --spm` builds re-prompt.
   The default `./build.sh --install` is dev-team signed (stable), so it prompts once. Don't
   "fix" this in code — it's expected for ad-hoc fallback builds.
+- **The global ⌥⌘U hotkey is a setting** (`Settings.globalHotKeyEnabled`, default on, Settings →
+  General). A Carbon hotkey shadows the combination in *every* app — ⌥⌘U is View Source in
+  Safari and Chrome — so it must stay switchable: `AppDelegate.installHotKey` registers or
+  releases it live from the setting, and a failed `RegisterEventHotKey` (another app owns the
+  combination) is logged at `.notice`, category `hotkey`, instead of being ignored.
 - **Agent apps (LSUIElement) have no menu bar**, so Cmd+V/C/X/A don't reach text fields. We
   install a minimal Edit menu in `AppDelegate.installEditMenu()`. Don't remove it.
 - **`.transient` popovers don't auto-close for a background agent** (the window never becomes
