@@ -19,6 +19,9 @@ enum ResumeError: Error, Equatable {
     case terminalNotRunning
     case sessionNotFound
     case scriptFailed(String)
+    /// iTerm2 did not answer within `ITermScript.timeoutSeconds`; the retry window
+    /// re-attempts it like any other failed resume.
+    case timedOut
 }
 
 /// Types the continue text into a session's live terminal tab. Mockable.

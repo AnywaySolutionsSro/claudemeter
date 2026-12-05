@@ -56,8 +56,9 @@ final class AutoResumeCoordinator {
         /// failure (e.g. missing Automation permission) fires dozens of identical
         /// notifications per window. Retries still log at .error every attempt.
         var notifiedFailures: Set<String> = []
-        /// The blocking window whose armed-session tails were already logged (Codex:
-        /// the cutoff format is unverified, so the first real one is worth a look).
+        /// The blocking window already logged, so it is logged once rather than every
+        /// scan (Codex also dumps the armed sessions' tails then: the cutoff format is
+        /// unverified, so the first real one is worth a look).
         var loggedBlock: String?
     }
 
@@ -188,6 +189,10 @@ final class AutoResumeCoordinator {
     ) {
         let tag = Self.tag(tool)
         guard settings.autoResumeEnabled else {
+            // Off means off: no baseline (re-enabling days later must not read the
+            // gap as a refill), no open window (no late "window ended"), and nothing
+            // already scheduled still types.
+            cancelPending(tool)
             log.debug("\(tag, privacy: .public)skip: master switch off")
             return
         }
@@ -215,10 +220,11 @@ final class AutoResumeCoordinator {
         state.lastWindows = usage.limitWindows
         state.lastScanAt = scanAt
         guard case let .clear(refilled) = gate else {
-            if case let .blocked(window) = gate {
+            // Logged once per blocking window, not on every 10-s scan.
+            if case let .blocked(window) = gate, state.loggedBlock != window.id {
+                state.loggedBlock = window.id
                 log.notice("\(tag, privacy: .public)skip: \(window.label, privacy: .public) window exhausted")
-                if tool == .codex, state.loggedBlock != window.id {
-                    state.loggedBlock = window.id
+                if tool == .codex {
                     logCodexTails(toolSessions.filter { armedIDs.contains($0.id) }, transcriptTail: transcriptTail)
                 }
             }
@@ -303,6 +309,16 @@ final class AutoResumeCoordinator {
         }
     }
 
+    /// A failed resume's one-per-window notification. A timeout is iTerm2 being busy,
+    /// not a permission problem.
+    private static func failureMessage(projectName: String, error: Error) -> String {
+        if error as? ResumeError == .timedOut {
+            return "Couldn't resume \(projectName): iTerm2 didn't respond in time — retrying quietly."
+        }
+        return "Couldn't resume \(projectName): \(String(describing: error)) — retrying quietly; "
+            + "check System Settings → Privacy & Security → Automation if this persists."
+    }
+
     /// The Codex cutoff format is unverified: when a Codex window is exhausted, log
     /// what each armed session's transcript ends with, so the first real cutoff can
     /// be checked against `CodexCutoffDetector`. Once per blocking window.
@@ -372,10 +388,7 @@ final class AutoResumeCoordinator {
                     )
                 self.states[tool]?.window?.fired.remove(target.sessionID)
                 if self.states[tool, default: ToolState()].notifiedFailures.insert(target.sessionID).inserted {
-                    self
-                        .notify(
-                            "Couldn't resume \(projectName): \(String(describing: error)) — retrying quietly; check System Settings → Privacy & Security → Automation if this persists.",
-                        )
+                    self.notify(Self.failureMessage(projectName: projectName, error: error))
                 }
             }
         }
@@ -408,7 +421,8 @@ extension AutoResumeCoordinator {
                        paths: paths, parents: parents)
     }
 
-    /// A hidden tool: drop its baseline and cancel its already-scheduled resumes.
+    /// A hidden tool, or the master switch off: drop its baseline and open window, and
+    /// cancel its already-scheduled resumes.
     private func cancelPending(_ tool: AgentTool) {
         if states[tool] != nil { states[tool] = nil }
         if scheduledTools.remove(tool) != nil { epochs[tool, default: 0] += 1 }

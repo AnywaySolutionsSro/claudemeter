@@ -136,8 +136,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.notifications.notify("ClaudeMeter", "Disarmed \(label) — session no longer running.")
                 Task { await self.sessionMonitor.refresh() }
             }
-            // Keep the Mac awake while anything is armed.
-            self.sleepInhibitor.update(active: !self.armedSessions.armed.isEmpty)
+            // Keep the Mac awake while anything is armed and auto-resume is on.
+            self.sleepInhibitor.update(active: self.wantsAwake)
             // Drive auto-resume: Claude and Codex plan independently; a hidden tool's is off.
             self.autoResume.handleScan(claudeUsage: self.store.snapshotForRefillDetection, inputs: inputs,
                                        tools: AgentTool.allCases.filter(self.toolVisibility.shows))
@@ -149,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] in
                 guard let self else { return }
-                self.sleepInhibitor.update(active: !self.armedSessions.armed.isEmpty)
+                self.sleepInhibitor.update(active: self.wantsAwake)
                 self.requestITermAuthorizationIfNeeded()
                 if !self.armedSessions.armed.isEmpty { self.notifications.requestAuthorization() }
                 Task { await self.sessionMonitor.refresh() }
@@ -218,6 +218,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updateResponder.onOpen = { [weak self] in self?.openPopover() }
         notifications.installUpdateHandling(updateResponder)
         updates.start()
+    }
+
+    /// The sleep assertion is for auto-resume: held only while it is switched on and
+    /// something is armed.
+    private var wantsAwake: Bool {
+        settings.autoResumeEnabled && !armedSessions.armed.isEmpty
     }
 
     /// One-time proactive Automation authorization (the TCC consent prompt),
