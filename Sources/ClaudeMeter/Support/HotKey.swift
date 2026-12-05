@@ -16,8 +16,6 @@ final class HotKey {
     private var hotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
 
-    var isRegistered: Bool { hotKeyRef != nil }
-
     /// `keyCode` is a Carbon virtual key (e.g. `kVK_ANSI_U`); `modifiers` a Carbon mask
     /// (`cmdKey | optionKey`). A failure (another app already owns the combination) is
     /// logged and leaves the hotkey off.

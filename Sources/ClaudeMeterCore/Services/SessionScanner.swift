@@ -51,7 +51,10 @@ public actor SessionScanner {
     private var files = IncrementalFileCache<SessionAccumulator>()
     /// Keyed by the parent transcript's path.
     private var mergedByParent: [String: MergedEntry] = [:]
-    /// How many merges the last scan had to compute (cache misses), for tests.
+    /// Diagnostic only: how many merges the last scan had to compute (cache misses).
+    /// Nothing in the app reads it; it is the one observable proof that a warm scan
+    /// does no merge work (`SessionMergeTests`), which the results alone can't show —
+    /// a cache hit and a re-merge produce identical sessions. Costs one `Int`.
     private(set) var lastScanMergeCount = 0
 
     public init(
