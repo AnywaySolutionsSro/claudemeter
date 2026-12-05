@@ -329,8 +329,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let content = MenuContentView(
             onOpenSessions: { [weak self] in self?.openSessions() },
             onOpenSettings: { [weak self] in self?.openSettings() },
-            onRemindCodex: { [weak self] window in
-                self?.limitAlerts.scheduleResetReminder(tool: .codex, window: window)
+            onRemind: { [weak self] tool, window in
+                self?.limitAlerts.scheduleResetReminder(tool: tool, window: window)
             },
         )
         .environmentObject(sessionMonitor)

@@ -9,8 +9,8 @@ struct MenuContentView: View {
     var onOpenSessions: () -> Void = {}
     /// Invoked when the user opens the Settings window.
     var onOpenSettings: () -> Void = {}
-    /// "Remind me when it resets" for a Codex window (namespaced apart from Claude's).
-    var onRemindCodex: (LimitWindow) -> Void = { _ in }
+    /// "Remind me when it resets" for a tool's window (namespaced per tool).
+    var onRemind: (AgentTool, LimitWindow) -> Void = { _, _ in }
 
     @EnvironmentObject var store: UsageStore
     @EnvironmentObject var auth: AuthModel
@@ -35,8 +35,12 @@ struct MenuContentView: View {
                 view(for: section, plan: plan)
             }
             // Part of the data, outside the sign-in sections on purpose: API spend uses the
-            // admin key, which has nothing to do with the OAuth subscription login.
-            ApiSpendSection(now: now)
+            // admin key, which has nothing to do with the OAuth subscription login. This view
+            // owns the rules: right after the header's, a second one would double it.
+            if apiSpend.hasKey {
+                if !plan.dataSections.isEmpty { Divider() }
+                ApiSpendSection(now: now)
+            }
             // Connect buttons sit directly above the footer, set off from whatever precedes them.
             ForEach(Array(plan.connectSections.enumerated()), id: \.offset) { index, section in
                 if index > 0 || !plan.dataSections.isEmpty || apiSpend.hasKey { Divider() }
@@ -69,7 +73,7 @@ struct MenuContentView: View {
                 usageContent
             }
         case .codexUsage:
-            CodexSection(now: now, onRemind: onRemindCodex)
+            CodexSection(now: now, onRemind: { onRemind(.codex, $0) })
         case .connectClaude:
             ClaudeConnectSection()
         case .connectCodex:
@@ -110,7 +114,9 @@ struct MenuContentView: View {
                 }
                 ExtraUsageSection(usage: snapshot.extraUsage)
                 insights
-                cooldownBox
+                if let window = snapshot.blockingWindow {
+                    CooldownBox(tool: .claude, window: window, now: now, onRemind: { onRemind(.claude, $0) })
+                }
             }
         } else if let error = store.errorMessage {
             Label(error, systemImage: "exclamationmark.triangle")
@@ -123,30 +129,6 @@ struct MenuContentView: View {
 
     private var insights: some View {
         UsageInsightsView(snapshot: store.snapshot, insights: store.insights, now: now)
-    }
-
-    @ViewBuilder private var cooldownBox: some View {
-        if let window = store.snapshot?.blockingWindow, let reset = window.bucket.timeUntilReset(now: now) {
-            VStack(alignment: .leading, spacing: scale.pt(6)) {
-                Text("Cooling down")
-                    .font(scale.font(12, weight: .semibold))
-                Text(
-                    "Your \(window.phrase) is used up — resets in \(Formatting.countdown(reset)). Good time for a break.",
-                )
-                .font(scale.font(11)).foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                Button("Remind me when it resets") {
-                    if let resetAt = window.bucket.resetsAt {
-                        NotificationManager().scheduleResetReminder(
-                            at: resetAt, for: window, tool: .claude, codexPresent: monitor.codexPresent,
-                        )
-                    }
-                }
-                .font(scale.font(11))
-            }
-            .padding(scale.pt(8))
-            .background(RoundedRectangle(cornerRadius: scale.pt(8)).fill(Color.orange.opacity(0.12)))
-        }
     }
 
     /// The one footer, always last whatever is signed in: Claude's status and Refresh
@@ -178,7 +160,7 @@ struct MenuContentView: View {
     }
 
     @ViewBuilder private var claudeLinks: some View {
-        Link("Buy more usage", destination: URL(string: "https://claude.ai/settings/usage")!)
+        Link("Buy more usage", destination: ClaudeLinks.usageSettings)
         Link("Upgrade plan", destination: URL(string: "https://claude.ai/settings/billing")!)
         Link("Usage help", destination: URL(string: "https://support.claude.com")!)
     }

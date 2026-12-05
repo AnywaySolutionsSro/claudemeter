@@ -15,8 +15,8 @@ struct ApiSpendSection: View {
 
     var body: some View {
         if store.hasKey {
+            // No leading Divider: the dropdown places the rules between its sections.
             VStack(alignment: .leading, spacing: scale.pt(6)) {
-                Divider()
                 header
 
                 if let snapshot = store.snapshot, let summary = store.summary(now: now) {
