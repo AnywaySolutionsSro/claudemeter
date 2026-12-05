@@ -92,6 +92,23 @@ Scan roots: `~/.claude/projects` (CLI) **and** `~/Library/Application Support/Cl
 local-agent-mode-sessions/**/.claude/projects` (desktop agent/Cowork). Plain desktop chat is
 server-side and not trackable.
 
+**Scan cost — don't revert these** (cold scan of a 3.9 GB corpus: 11.6 GB → 385 MB peak RSS,
+42.7 s → 18.6 s; warm scan ~300 ms → ~20 ms):
+- One `IncrementalFileCache` serves both scanners (Claude and Codex): files are read in 4 MB
+  blocks as byte slices (`TranscriptFileReader.forEachLine`), never whole, with an
+  autorelease pool per file and per block — without them a cold scan held every file's
+  Foundation temporaries until it ended.
+- `TranscriptParser` JSON-parses only lines that can hold `assistant` (`JSONLine.Probe`): the
+  literal bytes **or any `\u006`/`\u007` escape** (the only way JSON can spell those letters),
+  so the prefilter never drops a record a full parse would keep. A line that fails the byte
+  parse is retried lossily decoded and trimmed, as the old `String` path did.
+- A file whose **inode** changed (an atomic rewrite) restarts from byte 0 even when it grew;
+  resuming at the old offset folded the new file's middle onto the old state.
+- Each session's parent + subagent totals are merged once and cached against the files'
+  entry versions (`SessionScanner.mergedByParent`): an unchanged session does no merge work.
+- `ScanResult` carries each session's transcript URL (auto-resume reads its tails from it,
+  never by re-discovering) and the terminal kinds, computed once in the scan.
+
 ### Extra usage feature (paid overage tracking, read-only)
 
 The **extra usage** allowance that bills on top of the subscription comes free with the
@@ -162,6 +179,10 @@ eligible tail) may not all hold at that instant — and a reset during sleep is 
 a refill opens a **5-min retry window** (`resumeWindowSeconds`); every scan re-attempts armed
 sessions that haven't fired, and a *failed* attempt un-marks the session so it retries. Without this
 the feature was a fragile one-shot that silently missed. Don't revert it to fire-once.
+A **timeout** is the exception: iTerm2 may have typed `continue` and answered late, so the
+session is retried only after `ResumeWindow.unconfirmedHoldSeconds` (20 s, at least one skipped
+scan, `retry(_:notBefore:)`) — by then the transcript shows the `continue` and the session is
+no longer eligible, instead of getting it twice.
 
 **Diagnosing a miss.** Every decision logs at `.notice` (persisted, unlike `.info`):
 `/usr/bin/log show --last 6h --predicate 'subsystem == "com.jakubzak.claudemeter" AND category == "autoresume"'`
@@ -362,6 +383,22 @@ install. Download-only installs (`.available`) still open the release page.
   requirement pinned to team `72K9YQF24J` + bundle ID, nested code checked, plus Info.plist
   version == release version. A dev-team (`./build.sh --install`) build fails this on purpose —
   only CI releases are ever installed. Logs: category `updater` at `.notice`.
+- **A failed install keeps the stage only when the revocation check couldn't reach Apple.**
+  Staging and "Restart now" enforce an online revocation check (the bundle is written without
+  quarantine, so Gatekeeper never assesses it). `InstallFailure(signingStatus:)` (core) maps
+  only the network/OCSP/CRL-unreachable `OSStatus`es (`errSecNetworkFailure`,
+  `errSecOCSPUnavailable`, `errSecIncompleteCertRevocationCheck`, … and their
+  `CSSMERR_APPLETP_*` spellings) to `UpdateError.revocationUnreachable`: the stage stays and
+  "Try again" installs it offline-safe. A **real** revocation (`errSecCertificateRevoked` /
+  `CSSMERR_TP_CERT_REVOKED`, a revoked notarization), any other signature/requirement failure,
+  a version mismatch, a swap failure (the installer already removed the stage) and any unknown
+  status discard it. Don't widen the keep list to "any signature error".
+- **Sudden termination is disabled exactly while an install is deferred to the next restart**
+  (`UpdateService+Stage`, observing `pendingInstallVersion`): `Info.plist` opts in, and with it
+  logout / restart / shutdown would kill the app without `applicationShouldTerminate` and skip
+  the quit-time swap. The quit-time install runs on the main thread, so it skips **only** the
+  online revocation round-trip (the stage passed it when staged); signature, team, bundle id,
+  nested code and version are still checked.
 - **End-to-end test recipe:** `MARKETING_VERSION=01.00.00 ./build.sh --install` runs a build that
   believes it's older than the latest release, so the real download/verify/swap/relaunch path can
   be exercised against a genuine notarized release.
@@ -602,6 +639,8 @@ CodeQL runs on `main` weekly as an advisory scan (Security tab).
   `MenuBarRenderKey` (what is drawn — the resolved `MenuBarContent` or battery figures — plus
   mode, text size and appearance name) is unchanged: one usage refresh used to rasterise the
   image ~9 times. Anything new the label draws must go into that key, or it won't redraw.
+  The backing scale is deliberately *not* in it: `MenuBarLabel.draw` rasterises every image at
+  1x **and** 2x, so moving the bar between displays stays sharp without a redraw.
 - **`resets_at` is an ISO-8601 string with microseconds** (`...59.398499+00:00`). Swift's
   `ISO8601DateFormatter` only handles milliseconds, so `ISODate` strips fractional seconds. The
   CLI's own doc comment wrongly calls it epoch seconds — the decoder accepts both, but real data
@@ -610,6 +649,19 @@ CodeQL runs on `main` weekly as an advisory scan (Security tab).
   (`refreshInterval` 300 s) and throttles every fetch — timer, popover-open, wake — to ≥ 30 s
   apart (`minFetchInterval`, `PollGate`), backs off honoring `Retry-After`, and serves the
   on-disk cache. Don't poll more aggressively.
+- **`PollGate` (core) is shared by `UsageStore`, `CodexLiveLimits` and `ApiSpendStore`:**
+  throttle, backoff (a missing or unusable `Retry-After` uses the store's own fallback — 120 s
+  Claude usage / API spend, 60 s Codex), one fetch at a time, and a **generation** that a
+  sign-out / key removal bumps so a fetch still in flight can't land its result afterwards.
+- **Claude OAuth scope is `user:profile` only** (`AuthEndpoints.scope`, least privilege — the
+  app only reads `/api/oauth/usage`). If the usage endpoint ever refuses a profile-only token,
+  add back `user:inference` and nothing else.
+- **Claude token rotation (`ClaudeTokenRotation`, core):** the refresh token rotates, so the
+  fresh tokens are the only valid grant. After a refresh `AccountStore` re-reads the item: still
+  the grant we renewed → save; **missing → signed out** (write nothing); a different stored
+  token (refreshed elsewhere, a new sign-in) → it wins; unreadable, or a failed write → keep
+  the fresh tokens in memory and retry the write later, only over the token the item still
+  holds.
 - **OAuth loopback redirect** (`http://localhost:<port>/callback`) is what enables the one-click
   login (`LoopbackCallbackServer`). The manual paste flow uses the hosted callback instead.
   The server binds **127.0.0.1 only** (an `NWListener` without `requiredLocalEndpoint` listens
